@@ -12,6 +12,7 @@ import os
 import shutil
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
@@ -37,7 +38,9 @@ from quantumshield.api.schemas import (
     DashboardSummaryOut,
     DiffOut,
     DiffRequest,
+    FindingFilterOptionsOut,
     FindingsOut,
+    GeneratedReportsOut,
     PlanOut,
     PlanRequest,
     ProjectCreate,
@@ -299,7 +302,9 @@ def create_app(*, pool_factory=None) -> FastAPI:
         source_fingerprint: str | None = None
         try:
             if file is not None:
-                upload_path = workspace / "upload.bin"
+                upload_path = workspace / (
+                    "upload.zip" if kind == ScanInputKind.ZIP_ARCHIVE else "upload.bin"
+                )
                 digest = hashlib.sha256()
                 total = 0
                 with upload_path.open("xb") as output:
@@ -501,6 +506,85 @@ def create_app(*, pool_factory=None) -> FastAPI:
             items.append(item)
         return {"assessment_id": assessment_id, "items": items, "count": total, "limit": limit, "offset": offset}
 
+    @app.get(
+        "/assessments/{assessment_id}/finding-filter-options",
+        response_model=FindingFilterOptionsOut,
+        tags=["assessments"],
+    )
+    def get_finding_filter_options(
+        assessment_id: str,
+        pool: Any = Depends(get_pool),
+        session: dict[str, Any] = Depends(get_local_session),
+    ) -> dict[str, list[str]]:
+        if load_assessment_for_session(pool, assessment_id, session["session_id"]) is None:
+            raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
+        with pool.connection() as conn:
+            row = conn.execute(
+                """SELECT
+                       COALESCE(array_agg(DISTINCT algorithm ORDER BY algorithm)
+                           FILTER (WHERE algorithm IS NOT NULL), ARRAY[]::text[]) AS algorithms,
+                       COALESCE(array_agg(DISTINCT role ORDER BY role)
+                           FILTER (WHERE role IS NOT NULL), ARRAY[]::text[]) AS roles,
+                       COALESCE(array_agg(DISTINCT status ORDER BY status)
+                           FILTER (WHERE status IS NOT NULL), ARRAY[]::text[]) AS statuses,
+                       COALESCE(array_agg(DISTINCT risk_level ORDER BY risk_level)
+                           FILTER (WHERE risk_level IS NOT NULL), ARRAY[]::text[]) AS risk_levels
+                   FROM assessment_findings
+                   WHERE assessment_id = %s""",
+                (assessment_id,),
+            ).fetchone()
+        return {
+            "algorithms": row["algorithms"],
+            "roles": row["roles"],
+            "statuses": row["statuses"],
+            "risk_levels": row["risk_levels"],
+        }
+
+    @app.get(
+        "/assessments/{assessment_id}/reports",
+        response_model=GeneratedReportsOut,
+        tags=["reports"],
+    )
+    def get_generated_reports(
+        assessment_id: str,
+        pool: Any = Depends(get_pool),
+        session: dict[str, Any] = Depends(get_local_session),
+    ) -> dict[str, Any]:
+        if load_assessment_for_session(pool, assessment_id, session["session_id"]) is None:
+            raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
+        with pool.connection() as conn:
+            plan = conn.execute(
+                """SELECT migration_plan_id, assessment_id, plan_json, summary_json, generated_at
+                   FROM migration_plans WHERE assessment_id = %s
+                   ORDER BY generated_at DESC LIMIT 1""",
+                (assessment_id,),
+            ).fetchone()
+            report = conn.execute(
+                """SELECT report_id, assessment_id, migration_plan_id, as_of,
+                          report_json, summary_json, generated_at
+                   FROM compliance_reports WHERE assessment_id = %s
+                   ORDER BY generated_at DESC LIMIT 1""",
+                (assessment_id,),
+            ).fetchone()
+        return {
+            "plan": None if plan is None else {
+                "migration_plan_id": plan["migration_plan_id"],
+                "assessment_id": plan["assessment_id"],
+                "plan": plan["plan_json"],
+                "summary": plan["summary_json"],
+                "generated_at": plan["generated_at"],
+            },
+            "compliance_report": None if report is None else {
+                "report_id": report["report_id"],
+                "assessment_id": report["assessment_id"],
+                "migration_plan_id": report["migration_plan_id"],
+                "as_of": report["as_of"],
+                "report": report["report_json"],
+                "summary": report["summary_json"],
+                "generated_at": report["generated_at"],
+            },
+        }
+
     @app.post("/plan", response_model=PlanOut, status_code=status.HTTP_201_CREATED, tags=["migration"])
     def create_plan(
         body: PlanRequest,
@@ -510,6 +594,21 @@ def create_app(*, pool_factory=None) -> FastAPI:
         row = load_assessment_for_session(pool, body.assessment_id, session["session_id"])
         if row is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
+        with pool.connection() as conn:
+            existing = conn.execute(
+                """SELECT migration_plan_id, assessment_id, plan_json, summary_json, generated_at
+                   FROM migration_plans WHERE assessment_id = %s
+                   ORDER BY generated_at DESC LIMIT 1""",
+                (body.assessment_id,),
+            ).fetchone()
+        if existing is not None:
+            return {
+                "migration_plan_id": existing["migration_plan_id"],
+                "assessment_id": existing["assessment_id"],
+                "plan": existing["plan_json"],
+                "summary": existing["summary_json"],
+                "generated_at": existing["generated_at"],
+            }
         assessment = AssessmentResult.model_validate(row["assessment_json"])
         from quantumshield import engine
         try:
@@ -569,6 +668,24 @@ def create_app(*, pool_factory=None) -> FastAPI:
         row = load_assessment_for_session(pool, body.assessment_id, session["session_id"])
         if row is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
+        with pool.connection() as conn:
+            existing = conn.execute(
+                """SELECT report_id, assessment_id, migration_plan_id, as_of,
+                          report_json, summary_json, generated_at
+                   FROM compliance_reports WHERE assessment_id = %s
+                   ORDER BY generated_at DESC LIMIT 1""",
+                (body.assessment_id,),
+            ).fetchone()
+        if existing is not None:
+            return {
+                "report_id": existing["report_id"],
+                "assessment_id": existing["assessment_id"],
+                "migration_plan_id": existing["migration_plan_id"],
+                "as_of": existing["as_of"],
+                "report": existing["report_json"],
+                "summary": existing["summary_json"],
+                "generated_at": existing["generated_at"],
+            }
         assessment = AssessmentResult.model_validate(row["assessment_json"])
         plan_json = None
         if body.migration_plan_id:
@@ -586,8 +703,9 @@ def create_app(*, pool_factory=None) -> FastAPI:
                 raise HTTPException(status_code=422, detail="Migration plan must belong to the selected assessment and local session.")
             plan_json = plan_row["plan_json"]
         from quantumshield import engine
+        as_of = body.as_of or datetime.now(timezone.utc).date()
         try:
-            report = engine.comply(assessment, plan_json, as_of=body.as_of.isoformat() if body.as_of else None)
+            report = engine.comply(assessment, plan_json, as_of=as_of.isoformat())
         except engine.InvalidAssessmentError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except engine.EngineError as exc:
@@ -602,12 +720,12 @@ def create_app(*, pool_factory=None) -> FastAPI:
                            report_id, assessment_id, migration_plan_id, as_of, report_json, summary_json
                        ) VALUES (%s, %s, %s, %s, %s, %s)
                        RETURNING generated_at""",
-                    (report_id, body.assessment_id, body.migration_plan_id, body.as_of, Jsonb(report), Jsonb(summary)),
+                    (report_id, body.assessment_id, body.migration_plan_id, as_of, Jsonb(report), Jsonb(summary)),
                 ).fetchone()
         except Exception as exc:
             logger.exception("Could not persist compliance report")
             raise HTTPException(status_code=503, detail="Could not save compliance report.") from exc
-        return {"report_id": report_id, "assessment_id": body.assessment_id, "migration_plan_id": body.migration_plan_id, "as_of": body.as_of, "report": report, "summary": summary, "generated_at": saved["generated_at"]}
+        return {"report_id": report_id, "assessment_id": body.assessment_id, "migration_plan_id": body.migration_plan_id, "as_of": as_of, "report": report, "summary": summary, "generated_at": saved["generated_at"]}
 
     @app.get("/compliance/{report_id}", response_model=ComplianceOut, tags=["compliance"])
     def get_compliance_report(

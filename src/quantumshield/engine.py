@@ -158,6 +158,7 @@ def scan(
 def sbom(
     target: str | Path,
     *,
+    input_name: str | None = None,
     context: ProjectContext | Mapping[str, Any] | None = None,
     project_name: str | None = None,
     context_loaded: bool | None = None,
@@ -186,8 +187,8 @@ def sbom(
     )
 
     try:
-        scan_result = parse_sbom_file(path)
-        return build_assessment(
+        scan_result = parse_sbom_file(path, input_name=input_name)
+        assessment = build_assessment(
             scan_result,
             target=path,
             context=project_context,
@@ -196,15 +197,61 @@ def sbom(
             scan_timestamp=scan_timestamp,
             assessment_year=assessment_year,
         )
+        limitations = list(assessment.limitations)
+        limitations.append(
+            "Input provenance: imported from SBOM; source code was not rescanned."
+        )
+        if not scan_result.findings:
+            limitations.append(
+                "No supported cryptographic-library packages were identified in the imported SBOM. "
+                "This does not prove that the source contains no cryptography."
+            )
+        return assessment.model_copy(update={"limitations": limitations})
     except (OSError, ValueError, TypeError) as exc:
         raise EngineError(f"The SBOM could not be parsed or assessed: {exc}") from exc
 
 
-def plan(assessment: AssessmentResult) -> dict[str, Any]:
+def scan_zip(
+    target: str | Path,
+    *,
+    context: ProjectContext | Mapping[str, Any] | None = None,
+    project_name: str | None = None,
+    context_loaded: bool | None = None,
+    assessment_id: str | None = None,
+    scan_timestamp: date | Any | None = None,
+    assessment_year: int | None = None,
+) -> AssessmentResult:
+    """Scan an uploaded ZIP archive using the same engine pipeline as directory scans."""
+    from quantumshield.discovery.zip_adapter import ZipScanError, scan_zip as _scan_zip
+
+    try:
+        return _scan_zip(
+            target,
+            context=context,
+            project_name=project_name,
+            context_loaded=context_loaded,
+            assessment_id=assessment_id,
+            scan_timestamp=scan_timestamp,
+            assessment_year=assessment_year,
+        )
+    except ZipScanError as exc:
+        raise EngineError(str(exc)) from exc
+
+
+def plan(
+    assessment: AssessmentResult,
+    *,
+    start_date: date | str | None = None,
+    weekly_capacity_person_days: float = 10.0,
+) -> dict[str, Any]:
     """Build a migration plan from a validated assessment model."""
     assessment = _require_assessment(assessment)
     try:
-        return build_migration_plan(assessment)
+        return build_migration_plan(
+            assessment,
+            start_date=start_date,
+            weekly_capacity_person_days=weekly_capacity_person_days,
+        )
     except OSError as exc:
         raise EngineError("Migration-planning resources could not be read.") from exc
 
@@ -258,5 +305,6 @@ __all__ = [
     "diff",
     "plan",
     "scan",
+    "scan_zip",
     "sbom",
 ]

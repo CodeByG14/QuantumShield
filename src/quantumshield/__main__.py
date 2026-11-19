@@ -118,6 +118,37 @@ def sbom_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def scan_zip_command(args: argparse.Namespace) -> int:
+    """Generate an assessment from an explicit ZIP archive."""
+    from datetime import datetime, timezone
+    from quantumshield.engine import EngineError, scan_zip
+    from quantumshield.scoring.assessment_writer import load_project_context
+
+    target = Path(args.archive)
+    if not target.is_file() or target.suffix.lower() != ".zip":
+        print(f"Error: ZIP archive not found: {target}", file=sys.stderr)
+        return 1
+
+    try:
+        context, context_loaded = load_project_context(args.context, target_name=target.stem)
+        report = scan_zip(
+            target,
+            context=context,
+            project_name=target.stem,
+            context_loaded=context_loaded,
+            assessment_id=args.assessment_id,
+            scan_timestamp=datetime.now(timezone.utc),
+            assessment_year=args.assessment_year,
+        )
+    except (OSError, ValueError, TypeError, EngineError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    from quantumshield.scoring.assessment_writer import write_assessment
+    write_assessment(report, args.output)
+    return 0
+
+
 def plan_command(args: argparse.Namespace) -> int:
     """Generate migration plan from assessment."""
     from quantumshield.scoring.migration_plan_writer import write_migration_plan, build_migration_plan
@@ -129,7 +160,11 @@ def plan_command(args: argparse.Namespace) -> int:
     from quantumshield.common.models import AssessmentResult
     assessment = AssessmentResult.model_validate(assessment_data)
 
-    plan = build_migration_plan(assessment)
+    plan = build_migration_plan(
+        assessment,
+        start_date=args.start_date,
+        weekly_capacity_person_days=args.weekly_capacity,
+    )
 
     write_migration_plan(plan, args.output)
     return 0
@@ -309,6 +344,15 @@ def main() -> int:
     assess_parser.add_argument("--rootfs", help="Already-extracted root filesystem directory to inventory (never scans a live host)")
     assess_parser.set_defaults(func=assess_command)
 
+    # zip command
+    zip_parser = subparsers.add_parser("scan-zip", help="Assess a ZIP archive using the standard project scan pipeline")
+    zip_parser.add_argument("archive", help="ZIP archive file")
+    zip_parser.add_argument("--context", default="project-context.yaml", help="Project context YAML")
+    zip_parser.add_argument("-o", "--output", default="assessment-zip.json", help="Output assessment file")
+    zip_parser.add_argument("--assessment-id", help="Custom assessment ID")
+    zip_parser.add_argument("--assessment-year", type=int, help="Assessment year for policy")
+    zip_parser.set_defaults(func=scan_zip_command)
+
     # sbom command
     sbom_parser = subparsers.add_parser("sbom", help="Assess an explicit SBOM JSON file")
     sbom_parser.add_argument("sbom", help="SBOM JSON file")
@@ -322,6 +366,8 @@ def main() -> int:
     plan_parser = subparsers.add_parser("plan", help="Generate migration plan from assessment")
     plan_parser.add_argument("assessment", help="Assessment JSON file")
     plan_parser.add_argument("-o", "--output", default="migration_plan.json", help="Output plan file")
+    plan_parser.add_argument("--start-date", help="Plan start date (YYYY-MM-DD); defaults to today")
+    plan_parser.add_argument("--weekly-capacity", type=float, default=10.0, help="Available migration capacity in person-days per week")
     plan_parser.set_defaults(func=plan_command)
 
     # tls command

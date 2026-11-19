@@ -106,6 +106,103 @@ def test_roles_follow_the_call():
     assert one(scan("RSA.generate(2048)"), "RSA").role == CryptoRole.UNDETERMINED
 
 
+def test_javascript_and_typescript_sources_are_supported():
+    js = one(scan("const digest = crypto.createHash('sha256');", Language.JAVASCRIPT, "app.js"), "SHA-256")
+    assert js.status == FindingStatus.CONFIRMED
+    assert js.confidence == Confidence.HIGH
+
+    ts = one(scan("const d = await crypto.subtle.digest('SHA-256', data);", Language.TYPESCRIPT, "crypto.ts"), "SHA-256")
+    assert ts.status == FindingStatus.CONFIRMED
+    assert ts.confidence == Confidence.HIGH
+
+    rsa = one(scan("const pair = await crypto.generateKeyPair('rsa', { modulusLength: 2048 });", Language.TYPESCRIPT, "keys.ts"), "RSA")
+    assert rsa.key_size == 2048
+    assert rsa.status == FindingStatus.CONFIRMED
+
+
+def test_hash_and_hmac_are_distinct_operation_roles():
+    findings = scan(
+        "crypto.createHash('sha1');\ncrypto.createHmac('sha1', key);\n"
+        "crypto.createHash('sha256');\ncrypto.createHmac('sha256', key);",
+        Language.JAVASCRIPT,
+        "src/crypto.js",
+    )
+    assert {(f.algorithm, f.role) for f in findings} >= {
+        ("SHA-1", CryptoRole.HASH),
+        ("SHA-1", CryptoRole.MAC),
+        ("SHA-256", CryptoRole.HASH),
+        ("SHA-256", CryptoRole.MAC),
+    }
+
+
+def test_javascript_operations_cover_cipher_signing_key_derivation_and_randomness():
+    src = "\n".join([
+        "crypto.createCipheriv('aes-256-gcm', key, iv);",
+        "crypto.createSign('RSA-SHA256');",
+        "crypto.createECDH('secp256k1');",
+        "crypto.pbkdf2(password, salt, 1000, 32, 'sha256', callback);",
+        "crypto.randomBytes(32);",
+    ])
+    findings = scan(src, Language.TYPESCRIPT, "src/crypto.ts")
+    assert one(findings, "AES").role == CryptoRole.SYMMETRIC_ENCRYPTION
+    assert one(findings, "RSA").role == CryptoRole.SIGNATURE
+    assert one(findings, "ECDH").role == CryptoRole.KEY_ESTABLISHMENT
+    assert one(findings, "PBKDF2").role == CryptoRole.KEY_DERIVATION
+    assert one(findings, "random-generation").role == CryptoRole.RANDOM_GENERATION
+
+
+def test_js_comments_and_strings_cannot_create_confirmed_api_calls():
+    src = (
+        "const description = \"crypto.createHash('md5')\";\n"
+        "// crypto.createHash('md5')\n"
+        "const harmless = 1;\n"
+    )
+    findings = scan(src, Language.JAVASCRIPT, "tests/crypto.test.js")
+    assert all(f.status == FindingStatus.POTENTIAL for f in findings)
+    assert all(
+        e.evidence_type != EvidenceType.API_CALL
+        or e.confidence != Confidence.HIGH
+        for finding in findings for e in finding.evidence
+    )
+    assert all(e.metadata.get("source_context") == "test" for f in findings for e in f.evidence)
+
+
+def test_js_block_comment_does_not_consume_following_code():
+    findings = scan(
+        "/* comment */ crypto.createHash('md5');",
+        Language.JAVASCRIPT,
+        "src/hash.js",
+    )
+    md5 = one(findings, "MD5")
+    assert md5.status == FindingStatus.CONFIRMED
+    assert md5.evidence[0].evidence_type == EvidenceType.API_CALL
+
+
+def test_embedded_rsa_private_key_is_linked_without_serializing_secret():
+    secret = "PRIVATE-KEY-SENTINEL-MUST-NOT-LEAK"
+    src = (
+        "const privateKey = `-----BEGIN RSA PRIVATE KEY-----\\n"
+        + secret
+        + "\\n-----END RSA PRIVATE KEY-----`;\n"
+        "jwt.sign(payload, privateKey, { algorithm: 'RS256' });\n"
+    )
+    findings = scan(src, Language.TYPESCRIPT, "src/auth.ts")
+    signature = one(findings, "RSA")
+    serialized = signature.model_dump_json()
+    assert signature.role == CryptoRole.SIGNATURE
+    assert secret not in serialized
+    key_evidence = next(e for e in signature.evidence if e.evidence_type == EvidenceType.KEY_FILE)
+    assert key_evidence.metadata["asset_fingerprint"]
+    assert any(e.metadata.get("related_asset_fingerprint") == key_evidence.metadata["asset_fingerprint"] for e in signature.evidence)
+
+
+def test_source_context_marks_build_and_production_operations():
+    build = one(scan("crypto.createHash('md5');", Language.JAVASCRIPT, "scripts/package.mjs"), "MD5")
+    production = one(scan("crypto.createHash('md5');", Language.JAVASCRIPT, "src/package.mjs"), "MD5")
+    assert build.evidence[0].metadata["source_context"] == "build-tooling"
+    assert production.evidence[0].metadata["source_context"] == "production"
+
+
 # ---- evidence handling ------------------------------------------------------
 
 

@@ -8,18 +8,24 @@ import type {
   ScanStatusOut,
   ScanListOut,
   DashboardSummary,
+  FindingFilterOptions,
   FindingsOut,
   PlanRequest,
   PlanOut,
   ComplianceRequest,
   ComplianceOut,
+  GeneratedReportsOut,
   DiffRequest,
   DiffOut,
   HealthResponse,
 } from '@/types/api'
 import { APIError, NetworkError, parseErrorResponse } from '@/lib/api-errors'
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
+
+if (!API_BASE_URL) {
+  throw new Error('VITE_API_BASE_URL must be configured for the frontend build.')
+}
 
 /**
  * Base fetch wrapper with error handling and session credentials
@@ -197,8 +203,12 @@ export const api = {
 
     return get<FindingsOut>(`/assessments/${assessmentId}/findings?${query}`)
   },
+  getFindingFilterOptions: (assessmentId: string) =>
+    get<FindingFilterOptions>(`/assessments/${assessmentId}/finding-filter-options`),
 
   // --- Migration Plans ---
+  getGeneratedReports: (assessmentId: string) =>
+    get<GeneratedReportsOut>(`/assessments/${assessmentId}/reports`),
   createPlan: (data: PlanRequest) => post<PlanOut>('/plan', data),
   getPlan: (planId: string) => get<PlanOut>(`/plans/${planId}`),
 

@@ -242,6 +242,401 @@ rules:
     regex: 'MessageDigest\.getInstance\s*\(\s*"SHA-?256"\s*\)'
     variant: SHA-256
 
+  # ---------------------------------------------------------------- JavaScript / TypeScript
+  - id: JS-RSA-001
+    language: javascript
+    algorithm: RSA
+    evidence_type: api-call
+    regex: "generateKeyPair\\s*\\(\\s*[\"']rsa[\"']\\s*,\\s*\\{[^\\n]*modulusLength\\s*:\\s*(\\d+)"
+    size_regex: "modulusLength\\s*:\\s*(\\d+)"
+    needs: size
+
+  - id: TS-RSA-001
+    language: typescript
+    algorithm: RSA
+    evidence_type: api-call
+    regex: "generateKeyPair\\s*\\(\\s*[\"']rsa[\"']\\s*,\\s*\\{[^\\n]*modulusLength\\s*:\\s*(\\d+)"
+    size_regex: "modulusLength\\s*:\\s*(\\d+)"
+    needs: size
+
+  - id: JS-EC-001
+    language: javascript
+    algorithm: EC
+    evidence_type: api-call
+    regex: "generateKeyPair\\s*\\(\\s*[\"']ec[\"']\\s*,\\s*\\{[^\\n]*namedCurve\\s*:\\s*[\"']([^\"']+)[\"']"
+    curve_regex: "namedCurve\\s*:\\s*[\"']([^\"']+)[\"']"
+    needs: curve
+
+  - id: TS-EC-001
+    language: typescript
+    algorithm: EC
+    evidence_type: api-call
+    regex: "generateKeyPair\\s*\\(\\s*[\"']ec[\"']\\s*,\\s*\\{[^\\n]*namedCurve\\s*:\\s*[\"']([^\"']+)[\"']"
+    curve_regex: "namedCurve\\s*:\\s*[\"']([^\"']+)[\"']"
+    needs: curve
+
+  - id: JS-SHA256-001
+    language: javascript
+    algorithm: SHA-256
+    role: hash
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHash\\s*\\(\\s*[\"']sha-?256[\"']"
+    variant: SHA-256
+
+  - id: TS-SHA256-001
+    language: typescript
+    algorithm: SHA-256
+    role: hash
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHash\\s*\\(\\s*[\"']sha-?256[\"']"
+    variant: SHA-256
+
+  - id: JS-SHA1-001
+    language: javascript
+    algorithm: SHA-1
+    role: hash
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHash\\s*\\(\\s*[\"']sha-?1[\"']"
+    variant: SHA-1
+
+  - id: TS-SHA1-001
+    language: typescript
+    algorithm: SHA-1
+    role: hash
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHash\\s*\\(\\s*[\"']sha-?1[\"']"
+    variant: SHA-1
+
+  - id: JS-MD5-001
+    language: javascript
+    algorithm: MD5
+    role: hash
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHash\\s*\\(\\s*[\"']md5[\"']"
+    variant: MD5
+
+  - id: TS-MD5-001
+    language: typescript
+    algorithm: MD5
+    role: hash
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHash\\s*\\(\\s*[\"']md5[\"']"
+    variant: MD5
+
+  - id: JS-WEBCRYPTO-001
+    language: javascript
+    algorithm: SHA-256
+    role: hash
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.digest\\s*\\(\\s*(?:[\"'](?:SHA-?256|SHA256)[\"']|\\{\\s*name\\s*:\\s*[\"'](?:SHA-?256|SHA256)[\"'])"
+    variant: SHA-256
+
+  - id: TS-WEBCRYPTO-001
+    language: typescript
+    algorithm: SHA-256
+    role: hash
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.digest\\s*\\(\\s*(?:[\"'](?:SHA-?256|SHA256)[\"']|\\{\\s*name\\s*:\\s*[\"'](?:SHA-?256|SHA256)[\"'])"
+    variant: SHA-256
+
+  - id: JS-WEBCRYPTO-SHA1-001
+    language: javascript
+    algorithm: SHA-1
+    role: hash
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.digest\\s*\\(\\s*(?:[\"']SHA-?1[\"']|\\{\\s*name\\s*:\\s*[\"']SHA-?1[\"'])"
+    variant: SHA-1
+
+  - id: TS-WEBCRYPTO-SHA1-001
+    language: typescript
+    algorithm: SHA-1
+    role: hash
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.digest\\s*\\(\\s*(?:[\"']SHA-?1[\"']|\\{\\s*name\\s*:\\s*[\"']SHA-?1[\"'])"
+    variant: SHA-1
+
+  - id: JS-HMAC-SHA1-001
+    language: javascript
+    algorithm: SHA-1
+    role: mac
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHmac\\s*\\(\\s*[\"']sha-?1[\"']"
+    variant: SHA-1
+
+  - id: TS-HMAC-SHA1-001
+    language: typescript
+    algorithm: SHA-1
+    role: mac
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHmac\\s*\\(\\s*[\"']sha-?1[\"']"
+    variant: SHA-1
+
+  - id: JS-HMAC-SHA256-001
+    language: javascript
+    algorithm: SHA-256
+    role: mac
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHmac\\s*\\(\\s*[\"']sha-?256[\"']"
+    variant: SHA-256
+
+  - id: TS-HMAC-SHA256-001
+    language: typescript
+    algorithm: SHA-256
+    role: mac
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHmac\\s*\\(\\s*[\"']sha-?256[\"']"
+    variant: SHA-256
+
+  - id: JS-HMAC-MD5-001
+    language: javascript
+    algorithm: MD5
+    role: mac
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHmac\\s*\\(\\s*[\"']md5[\"']"
+    variant: MD5
+
+  - id: TS-HMAC-MD5-001
+    language: typescript
+    algorithm: MD5
+    role: mac
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createHmac\\s*\\(\\s*[\"']md5[\"']"
+    variant: MD5
+
+  - id: JS-CIPHER-001
+    language: javascript
+    algorithm: AES
+    role: symmetric-encryption
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?create(?:Cipheriv|Decipheriv)\\s*\\(\\s*[\"']aes-(128|192|256)-[a-z0-9-]+[\"']"
+    size_regex: "aes-(128|192|256)"
+    needs: size
+
+  - id: TS-CIPHER-001
+    language: typescript
+    algorithm: AES
+    role: symmetric-encryption
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?create(?:Cipheriv|Decipheriv)\\s*\\(\\s*[\"']aes-(128|192|256)-[a-z0-9-]+[\"']"
+    size_regex: "aes-(128|192|256)"
+    needs: size
+
+  - id: JS-RANDOM-001
+    language: javascript
+    algorithm: random-generation
+    role: random-generation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?randomBytes\\s*\\(\\s*\\d+"
+    variant: null
+
+  - id: TS-RANDOM-001
+    language: typescript
+    algorithm: random-generation
+    role: random-generation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?randomBytes\\s*\\(\\s*\\d+"
+    variant: null
+
+  - id: JS-KDF-001
+    language: javascript
+    algorithm: PBKDF2
+    role: key-derivation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?(?:pbkdf2|pbkdf2Sync)\\s*\\("
+    variant: PBKDF2
+
+  - id: TS-KDF-001
+    language: typescript
+    algorithm: PBKDF2
+    role: key-derivation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?(?:pbkdf2|pbkdf2Sync)\\s*\\("
+    variant: PBKDF2
+
+  - id: JS-SCRYPT-001
+    language: javascript
+    algorithm: scrypt
+    role: key-derivation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?scrypt(?:Sync)?\\s*\\("
+    variant: scrypt
+
+  - id: TS-SCRYPT-001
+    language: typescript
+    algorithm: scrypt
+    role: key-derivation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?scrypt(?:Sync)?\\s*\\("
+    variant: scrypt
+
+  - id: JS-HKDF-001
+    language: javascript
+    algorithm: HKDF
+    role: key-derivation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?hkdf(?:Sync)?\\s*\\("
+    variant: HKDF
+
+  - id: TS-HKDF-001
+    language: typescript
+    algorithm: HKDF
+    role: key-derivation
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?hkdf(?:Sync)?\\s*\\("
+    variant: HKDF
+
+  - id: JS-ECDH-001
+    language: javascript
+    algorithm: ECDH
+    role: key-establishment
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createECDH\\s*\\(\\s*[\"'][^\"']+[\"']"
+    variant: ECDH
+
+  - id: TS-ECDH-001
+    language: typescript
+    algorithm: ECDH
+    role: key-establishment
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?createECDH\\s*\\(\\s*[\"'][^\"']+[\"']"
+    variant: ECDH
+
+  - id: JS-DH-001
+    language: javascript
+    algorithm: ECDH
+    role: key-establishment
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?diffieHellman\\s*\\("
+    variant: ECDH
+
+  - id: TS-DH-001
+    language: typescript
+    algorithm: ECDH
+    role: key-establishment
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?diffieHellman\\s*\\("
+    variant: ECDH
+
+  - id: JS-SIGN-001
+    language: javascript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?create(?:Sign|Verify)\\s*\\(\\s*[\"'][^\"']*(?:RSA|sha-?\\d+withRSA)[^\"']*[\"']"
+
+  - id: TS-SIGN-001
+    language: typescript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "(?:crypto\\.)?create(?:Sign|Verify)\\s*\\(\\s*[\"'][^\"']*(?:RSA|sha-?\\d+withRSA)[^\"']*[\"']"
+
+  - id: JS-JWT-RS256-001
+    language: javascript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "(?:jwt\\.)?sign\\s*\\([\\s\\S]{0,800}?algorithm\\s*:\\s*[\"']RS256[\"']"
+
+  - id: TS-JWT-RS256-001
+    language: typescript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "(?:jwt\\.)?sign\\s*\\([\\s\\S]{0,800}?algorithm\\s*:\\s*[\"']RS256[\"']"
+
+  - id: JS-WEBCRYPTO-ENC-001
+    language: javascript
+    algorithm: AES
+    role: symmetric-encryption
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:encrypt|decrypt)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"']AES-(?:GCM|CBC|CTR)[\"']"
+
+  - id: TS-WEBCRYPTO-ENC-001
+    language: typescript
+    algorithm: AES
+    role: symmetric-encryption
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:encrypt|decrypt)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"']AES-(?:GCM|CBC|CTR)[\"']"
+
+  - id: JS-WEBCRYPTO-SIGN-001
+    language: javascript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:sign|verify)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"'](?:RSASSA-PKCS1-v1_5|RSA-PSS)[\"']"
+
+  - id: TS-WEBCRYPTO-SIGN-001
+    language: typescript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:sign|verify)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"'](?:RSASSA-PKCS1-v1_5|RSA-PSS)[\"']"
+
+  - id: JS-WEBCRYPTO-ECDSA-001
+    language: javascript
+    algorithm: ECDSA
+    role: signature
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:sign|verify)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"']ECDSA[\"']"
+
+  - id: TS-WEBCRYPTO-ECDSA-001
+    language: typescript
+    algorithm: ECDSA
+    role: signature
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:sign|verify)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"']ECDSA[\"']"
+
+  - id: JS-WEBCRYPTO-ECDH-001
+    language: javascript
+    algorithm: ECDH
+    role: key-establishment
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:deriveBits|deriveKey)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"']ECDH[\"']"
+
+  - id: TS-WEBCRYPTO-ECDH-001
+    language: typescript
+    algorithm: ECDH
+    role: key-establishment
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.(?:deriveBits|deriveKey)\\s*\\(\\s*\\{\\s*name\\s*:\\s*[\"']ECDH[\"']"
+
+  - id: JS-WEBCRYPTO-RSA-KEYGEN-001
+    language: javascript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.generateKey\\s*\\(\\s*\\{[\\s\\S]{0,300}?name\\s*:\\s*[\"']RSA-PSS[\"'][\\s\\S]{0,300}?modulusLength\\s*:\\s*(\\d+)"
+    size_regex: "modulusLength\\s*:\\s*(\\d+)"
+    needs: size
+
+  - id: TS-WEBCRYPTO-RSA-KEYGEN-001
+    language: typescript
+    algorithm: RSA
+    role: signature
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.generateKey\\s*\\(\\s*\\{[\\s\\S]{0,300}?name\\s*:\\s*[\"']RSA-PSS[\"'][\\s\\S]{0,300}?modulusLength\\s*:\\s*(\\d+)"
+    size_regex: "modulusLength\\s*:\\s*(\\d+)"
+    needs: size
+
+  - id: JS-WEBCRYPTO-RSA-OAEP-001
+    language: javascript
+    algorithm: RSA
+    role: key-establishment
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.generateKey\\s*\\(\\s*\\{[\\s\\S]{0,300}?name\\s*:\\s*[\"']RSA-OAEP[\"'][\\s\\S]{0,300}?modulusLength\\s*:\\s*(\\d+)"
+    size_regex: "modulusLength\\s*:\\s*(\\d+)"
+    needs: size
+
+  - id: TS-WEBCRYPTO-RSA-OAEP-001
+    language: typescript
+    algorithm: RSA
+    role: key-establishment
+    evidence_type: api-call
+    regex: "crypto\\.subtle\\.generateKey\\s*\\(\\s*\\{[\\s\\S]{0,300}?name\\s*:\\s*[\"']RSA-OAEP[\"'][\\s\\S]{0,300}?modulusLength\\s*:\\s*(\\d+)"
+    size_regex: "modulusLength\\s*:\\s*(\\d+)"
+    needs: size
+
   # ------------------------------------------------- Keywords (any language)
   # Weak evidence: the name appears, but nothing shows it being used. These
   # are dropped from a file that already has an api-call finding for the same

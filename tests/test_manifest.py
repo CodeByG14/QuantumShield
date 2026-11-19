@@ -56,3 +56,24 @@ def test_invalid_toml_fails_visibly():
 def test_manifest_without_crypto_libs_is_clean_success():
     out = scan_manifest("requests\nflask\n", "requirements.txt", "requirements.txt")
     assert out.ok and out.findings == []
+
+
+def test_package_json_preserves_runtime_and_development_dependency_scope():
+    text = '''{
+  "name": "demo",
+  "dependencies": {"crypto-js": "^4.2.0", "jsonwebtoken": "^9.0.0"},
+  "devDependencies": {"node-forge": "^1.3.0"}
+}'''
+    out = scan_manifest(text, "package.json", "package.json")
+    assert libs(out) == {
+        "library:crypto-js",
+        "library:jsonwebtoken",
+        "library:node-forge",
+    }
+    scopes = {
+        finding.algorithm: finding.evidence[0].metadata["dependency_scope"]
+        for finding in out.findings
+    }
+    assert scopes["library:crypto-js"] == "runtime"
+    assert scopes["library:node-forge"] == "development"
+    assert all(f.status == FindingStatus.POTENTIAL for f in out.findings)

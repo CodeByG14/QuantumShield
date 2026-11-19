@@ -15,7 +15,6 @@ from pydantic import ValidationError
 
 from quantumshield.api.source_adapters import (
     SourceInputError,
-    extract_zip_safely,
     load_bom_json,
     parse_bom_scan_result,
     prepare_github_repository,
@@ -48,9 +47,27 @@ def assessment_summary(snapshot: dict[str, Any]) -> dict[str, Any]:
         "risk_count": len(risks),
         "risk_levels": dict(sorted(levels.items())),
         "files_discovered": coverage.get("files_discovered", 0),
+        "files_eligible": coverage.get("files_eligible", 0),
         "files_analyzed": coverage.get("files_analyzed", 0),
+        "files_partial": coverage.get("files_partial", 0),
         "files_failed": coverage.get("files_failed", 0),
+        "files_unsupported": coverage.get("files_unsupported", 0),
+        "files_skipped": coverage.get("files_skipped", 0),
+        "files_in_scope": coverage.get("files_in_scope", 0),
+        "files_in_scope_analyzed": coverage.get("files_in_scope_analyzed", 0),
+        "files_in_scope_partial": coverage.get("files_in_scope_partial", 0),
+        "files_in_scope_failed": coverage.get("files_in_scope_failed", 0),
+        "files_in_scope_skipped": coverage.get("files_in_scope_skipped", 0),
+        "files_unsupported_in_scope": coverage.get("files_unsupported_in_scope", 0),
+        "files_excluded": coverage.get("files_excluded", 0),
         "file_coverage_percent": coverage.get("file_coverage_percent", 0),
+        "in_scope_coverage_percent": coverage.get("in_scope_coverage_percent", 0),
+        "scope_category_counts": coverage.get("scope_category_counts", {}),
+        "excluded_by_category": coverage.get("excluded_by_category", {}),
+        "excluded_by_reason": coverage.get("excluded_by_reason", {}),
+        "unsupported_extensions": coverage.get("unsupported_extensions", {}),
+        "stage_counts": coverage.get("stage_counts", {}),
+        "language_counts": coverage.get("language_counts", {}),
     }
 
 
@@ -199,7 +216,7 @@ def _write_assessment_transaction(
 def _mark_scan_failed(pool: Any, scan_run_id: UUID, exc: Exception) -> None:
     if isinstance(exc, SourceInputError):
         message = str(exc)
-    elif type(exc).__name__ in {"EngineError", "BadTargetError", "InvalidContextError", "InvalidAssessmentError"}:
+    elif type(exc).__name__ in {"EngineError", "BadTargetError", "InvalidContextError", "InvalidAssessmentError", "ZipScanError"}:
         message = str(exc)
     elif isinstance(exc, ValidationError):
         message = "Scan output did not match the expected assessment schema."
@@ -267,20 +284,32 @@ def run_scan_job(
                 context_loaded=context_loaded,
             )
         elif kind == ScanInputKind.ZIP_ARCHIVE:
-            upload_path = workspace / "upload.bin"
-            target = extract_zip_safely(upload_path, workspace)
-            assessment = engine.scan(
-                target,
+            upload_path = workspace / "upload.zip"
+            assessment = engine.scan_zip(
+                upload_path,
                 context=context,
                 project_name=project_name,
                 context_loaded=context_loaded,
             )
-        elif kind in {ScanInputKind.SBOM, ScanInputKind.CBOM}:
+            assessment = assessment.model_copy(
+                update={"target": f"zip_archive:{input_name}"}
+            )
+        elif kind == ScanInputKind.SBOM:
+            assessment = engine.sbom(
+                workspace / "upload.bin",
+                input_name=input_name,
+                context=context,
+                project_name=project_name,
+                context_loaded=context_loaded,
+            )
+        elif kind == ScanInputKind.CBOM:
             from quantumshield.scoring.assessment_writer import build_assessment
 
             upload_path = workspace / "upload.bin"
             payload = load_bom_json(upload_path)
-            scan_result, additional_limitations = parse_bom_scan_result(payload, kind=kind, input_name=input_name)
+            scan_result, additional_limitations = parse_bom_scan_result(
+                payload, kind=kind, input_name=input_name
+            )
             assessment = build_assessment(
                 scan_result,
                 target=workspace,

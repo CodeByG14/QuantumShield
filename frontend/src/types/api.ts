@@ -87,6 +87,13 @@ export interface FindingsOut {
   offset: number
 }
 
+export interface FindingFilterOptions {
+  algorithms: string[]
+  roles: string[]
+  statuses: string[]
+  risk_levels: string[]
+}
+
 export interface PlanRequest {
   assessment_id: string
 }
@@ -113,6 +120,11 @@ export interface ComplianceOut {
   report: Record<string, any>
   summary: Record<string, any>
   generated_at: string
+}
+
+export interface GeneratedReportsOut {
+  plan: PlanOut | null
+  compliance_report: ComplianceOut | null
 }
 
 export interface DiffRequest {

@@ -46,7 +46,7 @@ export function Sidebar() {
     <aside
       className={`${
         collapsed ? 'w-20' : 'w-64'
-      } bg-dark-secondary border-r border-dark-tertiary flex-shrink-0 transition-[width] duration-300 ease-in-out`}
+      } h-screen flex-shrink-0 overflow-hidden border-r border-dark-tertiary bg-dark-secondary transition-[width] duration-300 ease-in-out`}
     >
       <div className="h-full flex flex-col">
         {/* Logo/Brand */}

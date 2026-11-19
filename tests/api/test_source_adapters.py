@@ -68,6 +68,116 @@ def test_zip_rejects_parent_path_traversal(tmp_path):
     assert not (tmp_path / "escaped.txt").exists()
 
 
+@pytest.mark.parametrize(
+    "member_name",
+    ["/absolute.txt", "C:\\outside.txt", "src/./crypto.py", "src//crypto.py", "/", "repo//"],
+)
+def test_zip_rejects_absolute_or_noncanonical_paths(tmp_path, member_name):
+    archive_path = tmp_path / "bad-path.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(member_name, "not allowed")
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(SourceInputError, match="absolute or traversal"):
+        extract_zip_safely(archive_path, workspace)
+    assert not (workspace / "source").exists()
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        [("src/a.txt", "one"), ("src/A.txt", "two")],
+        [("Src/a.txt", "one"), ("src/b.txt", "two")],
+        [("src", "file"), ("src/a.txt", "child")],
+        [("src/a.txt", "child"), ("src", "file")],
+    ],
+)
+def test_zip_rejects_case_collisions_and_file_directory_conflicts(tmp_path, members):
+    archive_path = tmp_path / "collision.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for path, content in members:
+            archive.writestr(path, content)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(SourceInputError, match="collide by case|conflicts with a directory"):
+        extract_zip_safely(archive_path, workspace)
+    assert not (workspace / "source").exists()
+
+
+def test_zip_rejects_symlink_entries_and_cleans_partial_output(tmp_path):
+    archive_path = tmp_path / "symlink.zip"
+    link = zipfile.ZipInfo("repo/link")
+    link.create_system = 3
+    link.external_attr = (0o120777 << 16)
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("repo/first.txt", "safe")
+        archive.writestr(link, "../outside.txt")
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(SourceInputError, match="symbolic link"):
+        extract_zip_safely(archive_path, workspace)
+    assert not (workspace / "source").exists()
+
+
+def test_zip_rejects_encrypted_members(tmp_path, monkeypatch):
+    archive_path = tmp_path / "encrypted.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("encrypted.txt", "payload")
+    with zipfile.ZipFile(archive_path) as archive:
+        member = archive.infolist()[0]
+    member.flag_bits |= 0x1
+    monkeypatch.setattr(zipfile.ZipFile, "infolist", lambda _archive: [member])
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(SourceInputError, match="Encrypted ZIP members"):
+        extract_zip_safely(archive_path, workspace)
+    assert not (workspace / "source").exists()
+
+
+def test_zip_rejects_high_compression_ratio_and_cleans_output(tmp_path):
+    archive_path = tmp_path / "high-ratio.zip"
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("repo/first.txt", "safe")
+        archive.writestr("repo/repetitive.txt", "0" * 10_000_000)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.raises(SourceInputError, match="compression ratio"):
+        extract_zip_safely(archive_path, workspace)
+    assert not (workspace / "source").exists()
+
+
+def test_zip_rejects_malformed_archive(tmp_path):
+    archive_path = tmp_path / "not-a-zip.zip"
+    archive_path.write_bytes(b"not a zip")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    with pytest.raises(SourceInputError, match="valid ZIP"):
+        extract_zip_safely(archive_path, workspace)
+    assert not (workspace / "source").exists()
+
+
+def test_zip_rejects_preexisting_symlink_extraction_destination(tmp_path):
+    archive_path = tmp_path / "safe.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("safe.txt", "payload")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "preserve.txt").write_text("keep", encoding="utf-8")
+    (workspace / "source").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(SourceInputError, match="not a safe directory"):
+        extract_zip_safely(archive_path, workspace)
+    assert (outside / "preserve.txt").read_text(encoding="utf-8") == "keep"
+
+
 def test_sbom_import_only_reports_recognized_crypto_libraries():
     payload = {
         "bomFormat": "CycloneDX",

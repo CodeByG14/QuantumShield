@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useState, useRef } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { api } from '@/lib/api-client'
 import { getErrorMessage } from '@/lib/api-errors'
@@ -9,7 +9,125 @@ import { Button } from '@/components/ui/Button'
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
 import { Loading, LoadingSpinner } from '@/components/ui/Loading'
 import { ErrorMessage } from '@/components/ui/ErrorMessage'
-import { StatusBadge } from '@/components/ui/Badge'
+import { Badge, StatusBadge } from '@/components/ui/Badge'
+
+interface ScanAssessmentSummary {
+  finding_count?: number
+  risk_count?: number
+  risk_levels?: Record<string, number>
+  files_discovered?: number
+  files_eligible?: number
+  files_analyzed?: number
+  files_partial?: number
+  files_failed?: number
+  files_unsupported?: number
+  files_skipped?: number
+  files_in_scope?: number
+  files_in_scope_analyzed?: number
+  files_in_scope_partial?: number
+  files_in_scope_failed?: number
+  files_in_scope_skipped?: number
+  files_unsupported_in_scope?: number
+  files_excluded?: number
+  file_coverage_percent?: number
+  in_scope_coverage_percent?: number
+  scope_category_counts?: Record<string, number>
+  excluded_by_category?: Record<string, number>
+  excluded_by_reason?: Record<string, number>
+  unsupported_extensions?: Record<string, number>
+  stage_counts?: Record<string, Record<string, number>>
+  language_counts?: Record<string, Record<string, number>>
+}
+
+function formatSummaryLabel(value: string) {
+  return value
+    .replace(/[-_]/g, ' ')
+    .replace(/\b\w/g, (letter) => letter.toUpperCase())
+}
+
+function SummaryCountGrid({ values }: { values?: Record<string, number> }) {
+  if (!values || Object.keys(values).length === 0) return null
+
+  return (
+    <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      {Object.entries(values)
+        .sort(([labelA], [labelB]) => labelA.localeCompare(labelB))
+        .map(([label, count]) => (
+          <div key={label} className="rounded border border-dark-tertiary bg-dark-primary p-3">
+            <dt className="text-xs text-text-3">{formatSummaryLabel(label)}</dt>
+            <dd className="mt-1 text-lg font-semibold text-text-0">{count}</dd>
+          </div>
+        ))}
+    </dl>
+  )
+}
+
+function NestedSummaryCountGrid({ values }: { values?: Record<string, Record<string, number>> }) {
+  if (!values || Object.keys(values).length === 0) return null
+
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {Object.entries(values)
+        .sort(([labelA], [labelB]) => labelA.localeCompare(labelB))
+        .map(([label, counts]) => (
+          <div key={label} className="rounded border border-dark-tertiary bg-dark-primary p-3">
+            <h4 className="text-sm font-medium text-text-1">{formatSummaryLabel(label)}</h4>
+            <dl className="mt-2 grid grid-cols-2 gap-2">
+              {Object.entries(counts)
+                .sort(([countA], [countB]) => countA.localeCompare(countB))
+                .map(([countLabel, count]) => (
+                  <div key={countLabel} className="flex items-center justify-between gap-2 text-xs">
+                    <dt className="text-text-3">{formatSummaryLabel(countLabel)}</dt>
+                    <dd className="font-semibold text-text-0">{count}</dd>
+                  </div>
+                ))}
+            </dl>
+          </div>
+        ))}
+    </div>
+  )
+}
+
+function CoverageMetric({ label, value }: { label: string; value?: number }) {
+  const percent = Math.max(0, Math.min(100, value ?? 0))
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm text-text-2">{label}</span>
+        <span className="font-semibold text-text-0">{percent}%</span>
+      </div>
+      <div
+        className="mt-2 h-2 overflow-hidden rounded-full bg-dark-tertiary"
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+      >
+        <div className="h-full rounded-full bg-dark-accent" style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  )
+}
+
+function riskBadgeVariant(level: string): 'default' | 'success' | 'warning' | 'error' | 'info' {
+  switch (level.toLowerCase()) {
+    case 'critical':
+    case 'very-high':
+    case 'high':
+      return 'error'
+    case 'moderate':
+    case 'medium':
+      return 'warning'
+    case 'low':
+      return 'success'
+    case 'not-scored':
+      return 'info'
+    default:
+      return 'default'
+  }
+}
 
 const POLL_INTERVAL_MS = 3000 // 3 seconds
 const MAX_POLL_ATTEMPTS = 200 // 10 minutes maximum
@@ -21,47 +139,12 @@ export function ScanStatusPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [polling, setPolling] = useState(false)
+  const [checking, setChecking] = useState(false)
   const pollCountRef = useRef(0)
   const pollTimeoutRef = useRef<number | null>(null)
+  const loadScanStatusRef = useRef<() => void>(() => undefined)
 
-  useEffect(() => {
-    if (!scanId) {
-      setError('No scan ID provided')
-      setLoading(false)
-      return
-    }
-
-    loadScanStatus()
-
-    // Cleanup polling on unmount
-    return () => {
-      if (pollTimeoutRef.current) {
-        clearTimeout(pollTimeoutRef.current)
-      }
-    }
-  }, [scanId])
-
-  async function loadScanStatus() {
-    if (!scanId) return
-
-    try {
-      setError(null)
-      const data = await api.getScanStatus(scanId)
-      setScan(data)
-      setLoading(false)
-
-      // Start polling if scan is queued or running
-      if (data.status === 'queued' || data.status === 'running') {
-        scheduleNextPoll()
-      }
-    } catch (err) {
-      setError(getErrorMessage(err))
-      setLoading(false)
-      setPolling(false)
-    }
-  }
-
-  function scheduleNextPoll() {
+  const scheduleNextPoll = useCallback(() => {
     if (pollCountRef.current >= MAX_POLL_ATTEMPTS) {
       setPolling(false)
       return
@@ -71,13 +154,62 @@ export function ScanStatusPage() {
     pollCountRef.current += 1
 
     pollTimeoutRef.current = window.setTimeout(() => {
-      loadScanStatus()
+      loadScanStatusRef.current()
     }, POLL_INTERVAL_MS)
+  }, [])
+
+  const loadScanStatus = useCallback(async () => {
+    if (!scanId) return
+
+    try {
+      setChecking(true)
+      setError(null)
+      const data = await api.getScanStatus(scanId)
+      setScan(data)
+      setLoading(false)
+
+      if (data.status === 'queued' || data.status === 'running') {
+        scheduleNextPoll()
+      } else {
+        setPolling(false)
+      }
+    } catch (err) {
+      setError(getErrorMessage(err))
+      setLoading(false)
+      setPolling(false)
+    } finally {
+      setChecking(false)
+    }
+  }, [scanId, scheduleNextPoll])
+  loadScanStatusRef.current = () => {
+    void loadScanStatus()
   }
 
+  useEffect(() => {
+    if (!scanId) {
+      setError('No scan ID provided')
+      setLoading(false)
+      return
+    }
+
+    void loadScanStatus()
+
+    // Cleanup polling on unmount
+    return () => {
+      if (pollTimeoutRef.current) {
+        clearTimeout(pollTimeoutRef.current)
+      }
+    }
+  }, [scanId, loadScanStatus])
+
   function handleRefresh() {
+    if (pollTimeoutRef.current !== null) {
+      clearTimeout(pollTimeoutRef.current)
+      pollTimeoutRef.current = null
+    }
     pollCountRef.current = 0
-    loadScanStatus()
+    setPolling(false)
+    void loadScanStatus()
   }
 
   if (loading) {
@@ -97,47 +229,69 @@ export function ScanStatusPage() {
 
   const isTerminal = ['completed', 'failed', 'cancelled'].includes(scan.status)
   const showAssessmentLink = scan.status === 'completed' && scan.assessment_id
+  const assessmentSummary = scan.assessment_summary as ScanAssessmentSummary | null
+  const summaryBreakdowns: Array<{ title: string; values?: Record<string, number> }> = assessmentSummary
+    ? [
+        { title: 'Findings by scope category', values: assessmentSummary.scope_category_counts },
+        { title: 'Excluded by category', values: assessmentSummary.excluded_by_category },
+        { title: 'Excluded by reason', values: assessmentSummary.excluded_by_reason },
+        { title: 'Unsupported file extensions', values: assessmentSummary.unsupported_extensions },
+      ]
+    : []
+  const nestedSummaryBreakdowns: Array<{
+    title: string
+    values?: Record<string, Record<string, number>>
+  }> = assessmentSummary
+    ? [
+        { title: 'Analysis stages', values: assessmentSummary.stage_counts },
+        { title: 'Languages', values: assessmentSummary.language_counts },
+      ]
+    : []
 
   return (
     <div>
       <PageHeader
         title="Scan Status"
-        description={`Tracking scan: ${scan.input_name || scan.scan_run_id}`}
+        description={scan.input_name ? `Tracking scan: ${scan.input_name}` : 'Tracking scan status'}
         backAction={
           <Button variant="ghost" onClick={() => navigate(-1)}>
             ← Back
           </Button>
         }
         action={
-          <div className="flex gap-3">
-            <Button
-              variant="outline"
-              onClick={handleRefresh}
-              disabled={polling}
-            >
-              {polling ? (
-                <>
-                  <LoadingSpinner className="h-4 w-4 mr-2" />
-                  Refreshing...
-                </>
-              ) : (
-                <>
-                  <svg className="h-4 w-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                  </svg>
-                  Refresh
-                </>
+          (!isTerminal || showAssessmentLink) && (
+            <div className="flex gap-3">
+              {!isTerminal && (
+                <Button
+                  variant="outline"
+                  onClick={handleRefresh}
+                  disabled={checking}
+                >
+                  {checking ? (
+                    <>
+                      <LoadingSpinner className="h-4 w-4 mr-2" />
+                      Checking...
+                    </>
+                  ) : (
+                    <>
+                      <svg className="h-4 w-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                      </svg>
+                      Refresh
+                    </>
+                  )}
+                </Button>
               )}
-            </Button>
-            {showAssessmentLink && (
-              <Button
-                variant="primary"
-                onClick={() => navigate(`/scans/${scan.scan_run_id}/results`)}
-              >
-                View Results →
-              </Button>
-            )}
-          </div>
+              {showAssessmentLink && (
+                <Button
+                  variant="primary"
+                  onClick={() => navigate(`/scans/${scan.scan_run_id}/results`)}
+                >
+                  View Results →
+                </Button>
+              )}
+            </div>
+          )
         }
       />
 
@@ -153,17 +307,13 @@ export function ScanStatusPage() {
           <CardBody>
             <dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <dt className="text-sm text-text-3 mb-1">Scan ID</dt>
-                <dd className="text-sm font-mono text-text-0">{scan.scan_run_id}</dd>
-              </div>
-              <div>
-                <dt className="text-sm text-text-3 mb-1">Project ID</dt>
-                <dd className="text-sm font-mono text-text-0">
+                <dt className="text-sm text-text-3 mb-1">Project</dt>
+                <dd className="text-sm text-text-0">
                   <Link
                     to={`/projects/${scan.project_id}`}
                     className="text-brand-accent hover:underline"
                   >
-                    {scan.project_id}
+                    View project →
                   </Link>
                 </dd>
               </div>
@@ -252,45 +402,92 @@ export function ScanStatusPage() {
         )}
 
         {/* Assessment Summary */}
-        {scan.assessment_summary && (
+        {assessmentSummary && (
           <Card>
             <CardHeader>
-              <h2 className="text-lg font-semibold text-text-0">Assessment Summary</h2>
+              <h2 className="text-lg font-semibold text-text-0">Assessment Overview</h2>
             </CardHeader>
-            <CardBody>
-              <pre className="text-sm text-text-1 bg-dark-primary p-4 rounded overflow-x-auto border border-dark-tertiary">
-                {JSON.stringify(scan.assessment_summary, null, 2)}
-              </pre>
-            </CardBody>
-          </Card>
-        )}
-
-        {/* Actions */}
-        {showAssessmentLink && (
-          <Card>
-            <CardBody>
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-semibold text-text-0 mb-1">Scan Completed</h3>
-                  <p className="text-sm text-text-3">
-                    Assessment ID: <span className="font-mono">{scan.assessment_id}</span>
-                  </p>
-                </div>
-                <div className="flex gap-3">
-                  <Button
-                    variant="outline"
-                    onClick={() => navigate(`/assessments/${scan.assessment_id}/findings`)}
-                  >
-                    View Findings
-                  </Button>
-                  <Button
-                    variant="primary"
-                    onClick={() => navigate(`/scans/${scan.scan_run_id}/results`)}
-                  >
-                    View Full Results
-                  </Button>
-                </div>
+            <CardBody className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {[
+                  ['Findings detected', assessmentSummary.finding_count],
+                  ['Risks assessed', assessmentSummary.risk_count],
+                  ['Files discovered', assessmentSummary.files_discovered],
+                  ['Files analyzed', assessmentSummary.files_analyzed],
+                ].map(([label, value]) => (
+                  <div key={String(label)} className="rounded-lg border border-dark-tertiary bg-dark-primary p-4">
+                    <p className="text-sm text-text-3">{label}</p>
+                    <p className="mt-2 text-2xl font-semibold text-text-0">{value ?? 0}</p>
+                  </div>
+                ))}
               </div>
+
+              {assessmentSummary.risk_levels && Object.keys(assessmentSummary.risk_levels).length > 0 && (
+                <section aria-labelledby="scan-risk-breakdown">
+                  <h3 id="scan-risk-breakdown" className="mb-2 text-sm font-medium text-text-1">
+                    Risk levels
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(assessmentSummary.risk_levels)
+                      .sort(([levelA], [levelB]) => levelA.localeCompare(levelB))
+                      .map(([level, count]) => (
+                        <Badge key={level} variant={riskBadgeVariant(level)}>
+                          {formatSummaryLabel(level)}: {count}
+                        </Badge>
+                      ))}
+                  </div>
+                </section>
+              )}
+
+              <section aria-labelledby="scan-coverage-heading" className="space-y-4">
+                <h3 id="scan-coverage-heading" className="text-sm font-medium text-text-1">
+                  Scan coverage
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <CoverageMetric
+                    label="Overall file coverage"
+                    value={assessmentSummary.file_coverage_percent}
+                  />
+                  <CoverageMetric
+                    label="In-scope file coverage"
+                    value={assessmentSummary.in_scope_coverage_percent}
+                  />
+                </div>
+                <dl className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+                  {[
+                    ['Eligible', assessmentSummary.files_eligible],
+                    ['In scope', assessmentSummary.files_in_scope],
+                    ['In-scope analyzed', assessmentSummary.files_in_scope_analyzed],
+                    ['Partial', assessmentSummary.files_partial],
+                    ['Failed', assessmentSummary.files_failed],
+                    ['Unsupported', assessmentSummary.files_unsupported],
+                    ['Skipped', assessmentSummary.files_skipped],
+                    ['Excluded', assessmentSummary.files_excluded],
+                  ].map(([label, value]) => (
+                    <div key={String(label)} className="rounded border border-dark-tertiary p-3">
+                      <dt className="text-xs text-text-3">{label}</dt>
+                      <dd className="mt-1 font-semibold text-text-0">{value ?? 0}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+
+              {summaryBreakdowns
+                .filter(({ values }) => values && Object.keys(values).length > 0)
+                .map(({ title, values }) => (
+                  <section key={title} className="space-y-3">
+                    <h3 className="text-sm font-medium text-text-1">{title}</h3>
+                    <SummaryCountGrid values={values} />
+                  </section>
+                ))}
+              {nestedSummaryBreakdowns
+                .filter(({ values }) => values && Object.keys(values).length > 0)
+                .map(({ title, values }) => (
+                  <section key={title} className="space-y-3">
+                    <h3 className="text-sm font-medium text-text-1">{title}</h3>
+                    <NestedSummaryCountGrid values={values} />
+                  </section>
+                ))}
             </CardBody>
           </Card>
         )}

@@ -21,6 +21,10 @@ from quantumshield.common.models import CryptoRole, EvidenceType
 class Language(str, Enum):
     PYTHON = "python"
     JAVA = "java"
+    JAVASCRIPT = "javascript"
+    TYPESCRIPT = "typescript"
+    JSX = "jsx"
+    TSX = "tsx"
     ANY = "any"
 
 

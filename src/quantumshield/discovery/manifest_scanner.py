@@ -6,6 +6,7 @@ MEDIUM confidence and no algorithm: the manifest alone cannot say which
 algorithms the code actually calls.
 """
 
+import json
 import re
 import tomllib
 
@@ -28,6 +29,13 @@ KNOWN_CRYPTO_LIBS = {
     "rsa": "RSA encryption and signatures",
     "ecdsa": "ECDSA signatures",
     "paramiko": "SSH (RSA, ECDSA, Ed25519 host and user keys)",
+    "crypto-js": "JavaScript cryptographic primitives; APIs and algorithms depend on application calls",
+    "node-forge": "JavaScript cryptographic primitives; APIs and algorithms depend on application calls",
+    "jsonwebtoken": "JWT signing and verification; algorithm depends on application configuration",
+    "jose": "JOSE/JWT signing and verification; algorithm depends on application configuration",
+    "@noble/curves": "JavaScript elliptic-curve cryptography; APIs depend on application calls",
+    "@noble/ciphers": "JavaScript cipher implementations; APIs depend on application calls",
+    "@noble/hashes": "JavaScript hash implementations; APIs depend on application calls",
 }
 
 _NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -84,20 +92,64 @@ def _pyproject(text: str) -> list[tuple[str, int, str]]:
     return found
 
 
+def _package_json(text: str) -> list[tuple[str, int, str, str]]:
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("package.json must contain a JSON object")
+    dependencies: list[tuple[str, str, str]] = []
+    for section, scope in (
+        ("dependencies", "runtime"),
+        ("optionalDependencies", "optional"),
+        ("peerDependencies", "peer"),
+        ("devDependencies", "development"),
+    ):
+        values = data.get(section, {})
+        if values is None:
+            continue
+        if not isinstance(values, dict) or any(
+            not isinstance(name, str) or not isinstance(version, str)
+            for name, version in values.items()
+        ):
+            raise ValueError(f"package.json {section} must be an object of package names and version strings")
+        dependencies.extend((name, version, scope) for name, version in values.items())
+
+    lines = text.splitlines()
+    result: list[tuple[str, int, str, str]] = []
+    for name, version, scope in dependencies:
+        normalized = _canonical(name)
+        line = next(
+            (
+                number
+                for number, content in enumerate(lines, start=1)
+                if f'"{name}"' in content
+            ),
+            None,
+        )
+        result.append((normalized, line, f"{name}@{version}", scope))
+    return result
+
+
 def _canonical_line(line: str) -> str:
     return re.sub(r"[-_.]+", "-", line).lower()
 
 
 def scan_manifest(text: str, rel_path: str, file_name: str) -> StageOutput:
     try:
-        deps = _pyproject(text) if file_name == "pyproject.toml" else _requirements(text)
+        if file_name == "pyproject.toml":
+            deps = [(name, line, spec, "declared") for name, line, spec in _pyproject(text)]
+        elif file_name == "package.json":
+            deps = _package_json(text)
+        else:
+            deps = [(name, line, spec, "declared") for name, line, spec in _requirements(text)]
     except tomllib.TOMLDecodeError as exc:
         return StageOutput(ok=False, reason=f"invalid TOML: {exc}")
+    except (json.JSONDecodeError, ValueError) as exc:
+        return StageOutput(ok=False, reason=f"invalid manifest: {exc}")
 
-    by_lib: dict[str, list[tuple[int | None, str]]] = {}
-    for name, lineno, spec in deps:
+    by_lib: dict[str, list[tuple[int | None, str, str]]] = {}
+    for name, lineno, spec, scope in deps:
         if name in KNOWN_CRYPTO_LIBS:
-            by_lib.setdefault(name, []).append((lineno, spec))
+            by_lib.setdefault(name, []).append((lineno, spec, scope))
 
     findings = []
     for lib, entries in sorted(by_lib.items()):
@@ -110,9 +162,14 @@ def scan_manifest(text: str, rel_path: str, file_name: str) -> StageOutput:
                 rule_id="MANIFEST-001",
                 excerpt=spec,
                 confidence=Confidence.MEDIUM,
-                metadata={"package": lib, "capability": KNOWN_CRYPTO_LIBS[lib]},
+                metadata={
+                    "package": lib,
+                    "capability": KNOWN_CRYPTO_LIBS[lib],
+                    "dependency_scope": scope,
+                    "source_context": "manifest",
+                },
             )
-            for lineno, spec in entries
+            for lineno, spec, scope in entries
         ]
         findings.append(
             CryptoFinding(

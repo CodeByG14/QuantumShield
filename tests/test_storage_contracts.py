@@ -19,7 +19,7 @@ def test_storage_snapshot_uses_project_identity_and_does_not_mutate_assessment(t
     snapshot = assessment_snapshot_for_storage(assessment, PROJECT_ID)
 
     assert snapshot["target"] == f"project:{PROJECT_ID}"
-    assert snapshot["schema_version"] == "1.0"
+    assert snapshot["schema_version"] == "1.1"
     assert assessment.target == str(source.resolve())
     assert snapshot["assessment_id"] == assessment.assessment_id
     for finding in snapshot["findings"]:

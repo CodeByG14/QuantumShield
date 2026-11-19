@@ -13,7 +13,7 @@ import shutil
 import stat
 import subprocess
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -38,6 +38,7 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_ZIP_FILES = 10_000
 MAX_ZIP_MEMBER_BYTES = 100 * 1024 * 1024
 MAX_ZIP_TOTAL_BYTES = 500 * 1024 * 1024
+MAX_ZIP_COMPRESSION_RATIO = 1000
 GIT_TIMEOUT_SECONDS = 120
 
 CRYPTO_PACKAGE_NAMES = {
@@ -136,16 +137,16 @@ def prepare_github_repository(repository_url: str, workspace: Path) -> tuple[Pat
 
 def _checked_member_path(root: Path, member_name: str) -> Path:
     normalized = member_name.replace("\\", "/")
-    pure = PurePosixPath(normalized)
+    segments = normalized.split("/")
     if (
         not normalized
         or normalized.startswith("/")
         or "\x00" in normalized
-        or any(part in {"..", ""} for part in pure.parts)
+        or any(part in {"", ".", ".."} for part in segments)
         or re.match(r"^[A-Za-z]:", normalized)
     ):
         raise SourceInputError("ZIP contains an absolute or traversal path.")
-    target = root.joinpath(*pure.parts)
+    target = root.joinpath(*segments)
     resolved_parent = target.parent.resolve()
     resolved_root = root.resolve()
     if resolved_parent != resolved_root and resolved_root not in resolved_parent.parents:
@@ -155,7 +156,19 @@ def _checked_member_path(root: Path, member_name: str) -> Path:
 
 def extract_zip_safely(archive_path: Path, workspace: Path) -> Path:
     """Safely extract a bounded ZIP without links, traversal, or unbounded expansion."""
-    output_root = workspace / "source"
+    if workspace.is_symlink():
+        raise SourceInputError("ZIP extraction workspace must not be a symbolic link.")
+    try:
+        workspace_root = workspace.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise SourceInputError("ZIP extraction workspace must exist.") from exc
+    if not workspace_root.is_dir():
+        raise SourceInputError("ZIP extraction workspace must be a directory.")
+    output_root = workspace_root / "source"
+    if output_root.is_symlink() or (output_root.exists() and not output_root.is_dir()):
+        raise SourceInputError("ZIP extraction destination is not a safe directory.")
+    if output_root.exists() and any(output_root.iterdir()):
+        raise SourceInputError("ZIP extraction destination must be empty.")
     output_root.mkdir(parents=True, exist_ok=True)
     total_declared = 0
     total_written = 0
@@ -165,24 +178,59 @@ def extract_zip_safely(archive_path: Path, workspace: Path) -> Path:
             if len(members) > MAX_ZIP_FILES:
                 raise SourceInputError(f"ZIP has more than {MAX_ZIP_FILES} entries.")
             validated: list[tuple[zipfile.ZipInfo, Path]] = []
-            seen_paths: set[str] = set()
+            seen_paths: dict[str, str] = {}
+            case_paths: dict[str, str] = {}
+            seen_files: set[str] = set()
+            seen_directories: set[str] = set()
             for member in members:
+                normalized_member = member.filename.replace("\\", "/")
                 if member.is_dir():
-                    target = _checked_member_path(output_root, member.filename.rstrip("/")) if member.filename.rstrip("/") else output_root
-                else:
-                    target = _checked_member_path(output_root, member.filename)
+                    normalized_member = normalized_member[:-1]
+                target = _checked_member_path(output_root, normalized_member)
                 mode = (member.external_attr >> 16) & 0o170000
                 if mode == stat.S_IFLNK:
                     raise SourceInputError("ZIP contains a symbolic link, which is not supported.")
                 if mode not in {0, stat.S_IFREG, stat.S_IFDIR}:
                     raise SourceInputError("ZIP contains a special filesystem entry, which is not supported.")
-                normalized_member = member.filename.replace("\\", "/").rstrip("/")
-                if normalized_member in seen_paths and normalized_member:
+                collision_key = normalized_member.casefold()
+                previous_path = seen_paths.get(collision_key)
+                if previous_path is not None and normalized_member:
+                    if previous_path != normalized_member:
+                        raise SourceInputError("ZIP contains paths that collide by case.")
                     raise SourceInputError("ZIP contains duplicate file paths.")
                 if normalized_member:
-                    seen_paths.add(normalized_member)
+                    seen_paths[collision_key] = normalized_member
+                    segments = normalized_member.split("/")
+                    for index in range(len(segments)):
+                        prefix = "/".join(segments[: index + 1])
+                        prefix_key = prefix.casefold()
+                        previous = case_paths.get(prefix_key)
+                        if previous is not None and previous != prefix:
+                            raise SourceInputError("ZIP contains paths that collide by case.")
+                        case_paths[prefix_key] = prefix
+                        is_parent = index < len(segments) - 1
+                        if is_parent or member.is_dir():
+                            if prefix in seen_files:
+                                raise SourceInputError("ZIP file path conflicts with a directory path.")
+                            seen_directories.add(prefix)
+                        elif prefix in seen_directories:
+                            raise SourceInputError("ZIP file path conflicts with a directory path.")
+                    if member.is_dir():
+                        if normalized_member in seen_files:
+                            raise SourceInputError("ZIP file path conflicts with a directory path.")
+                    else:
+                        if normalized_member in seen_directories:
+                            raise SourceInputError("ZIP file path conflicts with a directory path.")
+                        seen_files.add(normalized_member)
+                if member.flag_bits & 0x1:
+                    raise SourceInputError("Encrypted ZIP members are not supported.")
                 if member.file_size > MAX_ZIP_MEMBER_BYTES:
                     raise SourceInputError("ZIP contains a file larger than the allowed limit.")
+                if member.file_size and (
+                    member.compress_size == 0
+                    or member.file_size / member.compress_size > MAX_ZIP_COMPRESSION_RATIO
+                ):
+                    raise SourceInputError("ZIP contains a member with a suspicious compression ratio.")
                 total_declared += member.file_size
                 if total_declared > MAX_ZIP_TOTAL_BYTES:
                     raise SourceInputError("ZIP expands beyond the allowed total size.")
@@ -207,9 +255,14 @@ def extract_zip_safely(archive_path: Path, workspace: Path) -> Path:
                         destination.write(chunk)
                 if written != member.file_size:
                     raise SourceInputError("ZIP member size did not match its directory metadata.")
+    except SourceInputError:
+        shutil.rmtree(output_root, ignore_errors=True)
+        raise
     except zipfile.BadZipFile as exc:
+        shutil.rmtree(output_root, ignore_errors=True)
         raise SourceInputError("Uploaded file is not a valid ZIP archive.") from exc
     except (OSError, RuntimeError) as exc:
+        shutil.rmtree(output_root, ignore_errors=True)
         raise SourceInputError("ZIP could not be extracted safely.") from exc
 
     children = list(output_root.iterdir())

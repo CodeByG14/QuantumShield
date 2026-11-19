@@ -12,6 +12,7 @@ from quantumshield.common.models import (
     EvidenceType,
     FileOutcome,
     FileRecord,
+    FileScope,
     FileStageResult,
     FindingStatus,
     ProjectContext,
@@ -193,6 +194,52 @@ def test_coverage_validator_rejects_inconsistent_counts():
 
 def test_empty_project_does_not_divide_by_zero():
     assert CoverageReport.from_records([]).file_coverage_percent == 0.0
+    assert CoverageReport.from_records([]).in_scope_coverage_percent == 0.0
+
+
+def test_scope_coverage_serialization_and_legacy_constructor_compatibility():
+    report = CoverageReport.from_records([
+        FileRecord.from_stage_results(
+            "src/app.py",
+            [stage("src/app.py", "source")],
+            scope=FileScope.IN_SCOPE,
+            scope_category="source:python",
+        ),
+        FileRecord.from_stage_results(
+            "lib/archive.p12",
+            [],
+            scope=FileScope.UNSUPPORTED_IN_SCOPE,
+            scope_category="artifact:unsupported-container",
+        ),
+        FileRecord.from_stage_results(
+            "assets/logo.png",
+            [],
+            skip_reason="outside supported scanning scope",
+            scope=FileScope.EXCLUDED,
+            scope_category="unrelated:asset-or-binary",
+        ),
+    ])
+    payload = report.model_dump(mode="json")
+    assert payload["files_in_scope"] == 2
+    assert payload["files_in_scope_analyzed"] == 1
+    assert payload["files_unsupported_in_scope"] == 1
+    assert payload["files_excluded"] == 1
+    assert payload["in_scope_coverage_percent"] == 50.0
+    assert payload["excluded_by_category"] == {"unrelated:asset-or-binary": 1}
+    assert CoverageReport.model_validate(payload) == report
+
+    legacy = CoverageReport(
+        files_discovered=1,
+        files_eligible=1,
+        files_analyzed=1,
+        files_partial=0,
+        files_failed=0,
+        files_unsupported=0,
+        files_skipped=0,
+        file_coverage_percent=100.0,
+    )
+    assert legacy.files_in_scope == 1
+    assert legacy.in_scope_coverage_percent == 100.0
 
 
 # ---- Project context --------------------------------------------------------

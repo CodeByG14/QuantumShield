@@ -100,6 +100,8 @@ class CryptoRole(str, Enum):
     SYMMETRIC_ENCRYPTION = "symmetric-encryption"
     HASH = "hash"
     MAC = "mac"
+    KEY_DERIVATION = "key-derivation"
+    RANDOM_GENERATION = "random-generation"
     UNDETERMINED = "undetermined"
 
 
@@ -118,6 +120,13 @@ class FileOutcome(str, Enum):
     FAILED = "failed"
     UNSUPPORTED = "unsupported"
     SKIPPED = "skipped"
+    EXCLUDED = "excluded"
+
+
+class FileScope(str, Enum):
+    IN_SCOPE = "in-scope"
+    UNSUPPORTED_IN_SCOPE = "unsupported-in-scope"
+    EXCLUDED = "excluded"
 
 
 class StageStatus(str, Enum):
@@ -289,6 +298,8 @@ class FileRecord(_Strict):
     outcome: FileOutcome
     stages: dict[str, StageStatus] = Field(default_factory=dict)
     reason: str | None = None
+    scope: FileScope = FileScope.IN_SCOPE
+    scope_category: str = "other"
 
     @classmethod
     def from_stage_results(
@@ -296,25 +307,50 @@ class FileRecord(_Strict):
         path: str,
         results: list[FileStageResult],
         skip_reason: str | None = None,
+        scope: FileScope = FileScope.IN_SCOPE,
+        scope_category: str = "other",
     ) -> "FileRecord":
         """
         Derive the file's single outcome from its per-stage results.
 
-        skip_reason set      -> SKIPPED     (excluded by policy)
+        excluded scope       -> EXCLUDED    (intentionally outside scope)
+        skip_reason set      -> SKIPPED     (in-scope file not processed)
         no stage attempted   -> UNSUPPORTED (no scanner handles this file type)
         all stages succeeded -> ANALYZED
         all stages failed    -> FAILED
         mixed                -> PARTIAL
         """
+        if scope == FileScope.EXCLUDED:
+            return cls(
+                path=path,
+                outcome=FileOutcome.EXCLUDED,
+                reason=skip_reason or "excluded by policy",
+                scope=scope,
+                scope_category=scope_category,
+            )
+
         if skip_reason:
-            return cls(path=path, outcome=FileOutcome.SKIPPED, reason=skip_reason)
+            return cls(
+                path=path,
+                outcome=FileOutcome.SKIPPED,
+                reason=skip_reason,
+                scope=scope,
+                scope_category=scope_category,
+            )
 
         if not results:
             suffix = PurePosixPath(path).suffix.lower() or "(no extension)"
+            reason = (
+                "nested ZIP archive is not unpacked by policy"
+                if suffix == ".zip"
+                else f"no analysis stage supports '{suffix}' files"
+            )
             return cls(
                 path=path,
                 outcome=FileOutcome.UNSUPPORTED,
-                reason=f"no analysis stage supports '{suffix}' files",
+                reason=reason,
+                scope=scope,
+                scope_category=scope_category,
             )
 
         stages = {r.stage: r.status for r in results}
@@ -333,6 +369,8 @@ class FileRecord(_Strict):
             outcome=outcome,
             stages=stages,
             reason="; ".join(failures) if failures else None,
+            scope=scope,
+            scope_category=scope_category,
         )
 
 
@@ -347,10 +385,48 @@ class CoverageReport(_Strict):
     files_unsupported: int
     files_skipped: int
     file_coverage_percent: float
+    files_in_scope: int = 0
+    files_in_scope_analyzed: int = 0
+    files_in_scope_partial: int = 0
+    files_in_scope_failed: int = 0
+    files_in_scope_skipped: int = 0
+    files_unsupported_in_scope: int = 0
+    files_excluded: int = 0
+    in_scope_coverage_percent: float = 0.0
+    scope_category_counts: dict[str, int] = Field(default_factory=dict)
+    excluded_by_category: dict[str, int] = Field(default_factory=dict)
+    excluded_by_reason: dict[str, int] = Field(default_factory=dict)
     stage_counts: dict[str, dict[str, int]] = Field(default_factory=dict)
+    language_counts: dict[str, dict[str, int]] = Field(default_factory=dict)
     unsupported_extensions: dict[str, int] = Field(default_factory=dict)
     files: list[FileRecord] = Field(default_factory=list)
     metric_note: str = COVERAGE_METRIC_NOTE
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_legacy_scope_metrics(cls, data):
+        if not isinstance(data, dict) or "files_in_scope" in data:
+            return data
+        data = data.copy()
+        analyzed = data.get("files_analyzed", 0)
+        partial = data.get("files_partial", 0)
+        failed = data.get("files_failed", 0)
+        unsupported = data.get("files_unsupported", 0)
+        skipped = data.get("files_skipped", 0)
+        in_scope = analyzed + partial + failed + unsupported + skipped
+        data.update(
+            files_in_scope=in_scope,
+            files_in_scope_analyzed=analyzed,
+            files_in_scope_partial=partial,
+            files_in_scope_failed=failed,
+            files_in_scope_skipped=skipped,
+            files_unsupported_in_scope=unsupported,
+            files_excluded=data.get("files_discovered", in_scope) - in_scope,
+            in_scope_coverage_percent=(
+                round(analyzed / in_scope * 100, 1) if in_scope else 0.0
+            ),
+        )
+        return data
 
     @classmethod
     def from_records(cls, records: list[FileRecord]) -> "CoverageReport":
@@ -358,19 +434,52 @@ class CoverageReport(_Strict):
         discovered = len(records)
 
         stage_counts: dict[str, dict[str, int]] = {}
+        language_counts: dict[str, dict[str, int]] = {}
+        suffix_languages = {
+            ".py": "python",
+            ".java": "java",
+            ".js": "javascript",
+            ".mjs": "javascript",
+            ".cjs": "javascript",
+            ".jsx": "javascript",
+            ".ts": "typescript",
+            ".mts": "typescript",
+            ".cts": "typescript",
+            ".tsx": "typescript",
+        }
         for r in records:
             for stage, status in r.stages.items():
                 bucket = stage_counts.setdefault(stage, {"success": 0, "failed": 0})
                 bucket[status.value] += 1
+            language = suffix_languages.get(PurePosixPath(r.path).suffix.lower())
+            if language is not None:
+                counts = language_counts.setdefault(
+                    language,
+                    {
+                        "discovered": 0,
+                        "analyzed": 0,
+                        "partial": 0,
+                        "failed": 0,
+                        "skipped": 0,
+                        "unsupported": 0,
+                        "excluded": 0,
+                    },
+                )
+                counts["discovered"] += 1
+                counts[r.outcome.value] += 1
 
         ext_counts: Counter[str] = Counter()
         for r in records:
-            if r.outcome == FileOutcome.UNSUPPORTED:
+            if r.outcome == FileOutcome.UNSUPPORTED and r.scope != FileScope.EXCLUDED:
                 ext_counts[
                     PurePosixPath(r.path).suffix.lower() or "(no extension)"
                 ] += 1
 
         analyzed = outcomes[FileOutcome.ANALYZED]
+        in_scope_records = [r for r in records if r.scope != FileScope.EXCLUDED]
+        in_scope_analyzed = sum(r.outcome == FileOutcome.ANALYZED for r in in_scope_records)
+        category_counts = Counter(r.scope_category for r in records)
+        excluded_records = [r for r in records if r.scope == FileScope.EXCLUDED]
         return cls(
             files_discovered=discovered,
             files_eligible=analyzed
@@ -384,7 +493,27 @@ class CoverageReport(_Strict):
             file_coverage_percent=(
                 round(analyzed / discovered * 100, 1) if discovered else 0.0
             ),
+            files_in_scope=len(in_scope_records),
+            files_in_scope_analyzed=in_scope_analyzed,
+            files_in_scope_partial=sum(r.outcome == FileOutcome.PARTIAL for r in in_scope_records),
+            files_in_scope_failed=sum(r.outcome == FileOutcome.FAILED for r in in_scope_records),
+            files_in_scope_skipped=sum(r.outcome == FileOutcome.SKIPPED for r in in_scope_records),
+            files_unsupported_in_scope=sum(
+                r.outcome == FileOutcome.UNSUPPORTED
+                and r.scope != FileScope.EXCLUDED
+                for r in records
+            ),
+            files_excluded=outcomes[FileOutcome.EXCLUDED],
+            in_scope_coverage_percent=(
+                round(in_scope_analyzed / len(in_scope_records) * 100, 1)
+                if in_scope_records
+                else 0.0
+            ),
+            scope_category_counts=dict(sorted(category_counts.items())),
+            excluded_by_category=dict(sorted(Counter(r.scope_category for r in excluded_records).items())),
+            excluded_by_reason=dict(sorted(Counter(r.reason or "unspecified" for r in excluded_records).items())),
             stage_counts=stage_counts,
+            language_counts=language_counts,
             unsupported_extensions=dict(ext_counts),
             files=records,
         )
@@ -397,12 +526,27 @@ class CoverageReport(_Strict):
             + self.files_failed
             + self.files_unsupported
             + self.files_skipped
+            + self.files_excluded
         )
         if total != self.files_discovered:
             raise ValueError(
                 f"outcome counts ({total}) do not add up to files_discovered "
                 f"({self.files_discovered})"
             )
+        in_scope_total = (
+            self.files_in_scope_analyzed
+            + self.files_in_scope_partial
+            + self.files_in_scope_failed
+            + self.files_in_scope_skipped
+            + self.files_unsupported_in_scope
+        )
+        if in_scope_total != self.files_in_scope:
+            raise ValueError(
+                f"in-scope outcome counts ({in_scope_total}) do not add up to "
+                f"files_in_scope ({self.files_in_scope})"
+            )
+        if self.files_in_scope + self.files_excluded != self.files_discovered:
+            raise ValueError("in-scope and excluded counts do not add up to files_discovered")
         return self
 
 
@@ -633,7 +777,7 @@ class RiskAssessment(_Strict):
 class AssessmentResult(_Strict):
     """Top-level report: coverage + findings + risk, tied to a policy version."""
 
-    schema_version: str = "1.0"
+    schema_version: str = "1.1"
     assessment_id: str
     scan_timestamp: datetime
     target: str

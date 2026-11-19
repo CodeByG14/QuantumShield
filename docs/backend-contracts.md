@@ -25,11 +25,11 @@ A temporary directory is an implementation detail, not the project identity. The
 - `cbom`: an uploaded, explicitly supported Cryptography Bill of Materials document.
 - `local_directory`: internal/test-only engine input; do not expose it as a public HTTP input in the first version.
 
-For ZIP, SBOM, and CBOM inputs, `source_reference` remains null. Never persist credentials, tokens, URL query strings/fragments, uploaded source bytes, or absolute temporary filesystem paths in the source metadata. Input parsing/extraction and format support are later service-layer responsibilities; this metadata model does not claim those adapters already exist.
+For ZIP, SBOM, and CBOM inputs, `source_reference` remains null. Never persist credentials, tokens, URL query strings/fragments, uploaded source bytes, or absolute temporary filesystem paths in the source metadata. The API service stages and validates uploaded content, invokes the shared engine for ZIP and SBOM inputs, and persists the resulting safe assessment snapshot; CBOM import uses the existing BOM normalization adapter.
 
 ## Assessment contract
 
-- `AssessmentResult.schema_version` is `1.0` for the first explicit assessment payload schema. It is separate from `policy_version`.
+- `AssessmentResult.schema_version` is `1.1`. It is separate from `policy_version`; this additive version includes per-language coverage counts while preserving the existing file-coverage formula.
 - `assessment_schema_version` in PostgreSQL is populated from `AssessmentResult.schema_version`; do not hardcode a different version in the API layer.
 - The engine's `scan()` still receives a real absolute directory path because discovery needs a filesystem root. `project_name` is a logical display name supplied from the persistent project record, not inferred from the random workspace folder.
 - `context_loaded` is separate from `project_name`. Supplying a project name from the database must not imply that risk context was supplied. Pass `context_loaded=False` if the request only supplies the project name and no risk context; pass `True` only when the user supplied validated risk context.

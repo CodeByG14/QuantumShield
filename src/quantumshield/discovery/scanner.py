@@ -1,5 +1,5 @@
 """
-Source-code stage: apply detection rules to one Python or Java file.
+Source-code stage: apply conservative lexical detection rules to supported files.
 
 Confidence rules (see patterns.yaml):
   api-call, parameters resolved   -> HIGH   (finding CONFIRMED)
@@ -11,9 +11,12 @@ Confidence rules (see patterns.yaml):
 Known limits (AST analysis is the real fix):
   * Python docstrings spanning several lines are not recognised as comments.
   * Java key size / curve set in a later statement is not linked to the generator.
+  * JavaScript/TypeScript template expressions and regular-expression literals
+    are not parsed; string and comment decoys are filtered conservatively.
 """
 
 import re
+import hashlib
 from bisect import bisect_right
 from dataclasses import dataclass
 
@@ -30,7 +33,18 @@ from quantumshield.discovery.curves import normalize_curve
 from quantumshield.discovery.rules import CompiledRule, Language
 from quantumshield.discovery.stage import StageOutput
 
-LANGUAGE_BY_SUFFIX = {".py": Language.PYTHON, ".java": Language.JAVA}
+LANGUAGE_BY_SUFFIX = {
+    ".py": Language.PYTHON,
+    ".java": Language.JAVA,
+    ".js": Language.JAVASCRIPT,
+    ".mjs": Language.JAVASCRIPT,
+    ".cjs": Language.JAVASCRIPT,
+    ".jsx": Language.JAVASCRIPT,
+    ".ts": Language.TYPESCRIPT,
+    ".mts": Language.TYPESCRIPT,
+    ".cts": Language.TYPESCRIPT,
+    ".tsx": Language.TYPESCRIPT,
+}
 
 
 # --------------------------------------------------------------------------
@@ -104,8 +118,84 @@ def _java_comment_spans(lines: list[str]) -> list[list[tuple[int, int]]]:
     return spans
 
 
+def _javascript_spans(
+    lines: list[str],
+) -> tuple[list[list[tuple[int, int]]], list[list[tuple[int, int]]]]:
+    comments: list[list[tuple[int, int]]] = []
+    strings: list[list[tuple[int, int]]] = []
+    in_block = False
+    quote: str | None = None
+    for line in lines:
+        comment_spans: list[tuple[int, int]] = []
+        string_spans: list[tuple[int, int]] = []
+        block_start: int | None = 0 if in_block else None
+        string_start: int | None = 0 if quote is not None else None
+        i = 0
+        while i < len(line):
+            if in_block:
+                if line.startswith("*/", i):
+                    comment_spans.append((block_start or 0, i + 2))
+                    in_block = False
+                    block_start = None
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if quote is not None:
+                if line[i] == "\\":
+                    i += 2
+                    continue
+                if line[i] == quote:
+                    string_spans.append((string_start if string_start is not None else 0, i + 1))
+                    quote = None
+                    string_start = None
+                i += 1
+                continue
+            if line.startswith("//", i):
+                comment_spans.append((i, len(line)))
+                break
+            if line.startswith("/*", i):
+                in_block = True
+                block_start = i
+                i += 2
+                continue
+            if line[i] in ("'", '"', "`"):
+                quote = line[i]
+                string_start = i
+                i += 1
+                continue
+            i += 1
+        if in_block:
+            comment_spans.append((block_start or 0, len(line)))
+        if quote is not None:
+            string_spans.append((string_start or 0, len(line)))
+        comments.append(comment_spans)
+        strings.append(string_spans)
+    return comments, strings
+
+
 def _comment_spans(lines: list[str], language: Language):
-    return _python_comment_spans(lines) if language == Language.PYTHON else _java_comment_spans(lines)
+    if language == Language.PYTHON:
+        return _python_comment_spans(lines)
+    if language in (Language.JAVASCRIPT, Language.TYPESCRIPT, Language.JSX, Language.TSX):
+        return _javascript_spans(lines)[0]
+    return _java_comment_spans(lines)
+
+
+def _source_context(rel_path: str) -> str:
+    parts = rel_path.replace("\\", "/").casefold().split("/")
+    name = parts[-1]
+    if any(part in {"test", "tests", "__tests__", "spec"} for part in parts) or name.startswith(("test_", "spec_")) or name.endswith(("_test.py", "_spec.py", ".test.js", ".test.ts", ".spec.js", ".spec.ts", ".test.jsx", ".test.tsx", ".spec.jsx", ".spec.tsx")):
+        return "test"
+    if any(part in {"dist", "build", "generated", "vendor"} for part in parts):
+        return "generated"
+    if any(part in {"scripts", "script", "tools", "tooling"} for part in parts) or name in {
+        "gulpfile.js", "gruntfile.js", "webpack.config.js", "vite.config.js", "rollup.config.js",
+    }:
+        return "build-tooling"
+    if parts[0] in {"src", "app", "lib", "server", "client"}:
+        return "production"
+    return "unknown"
 
 
 # --------------------------------------------------------------------------
@@ -135,6 +225,19 @@ def _find_hits(text: str, rel_path: str, language: Language, rules: list[Compile
     for line in lines[:-1]:
         starts.append(starts[-1] + len(line) + 1)
     spans = _comment_spans(lines, language)
+    js_strings = (
+        _javascript_spans(lines)[1]
+        if language in (Language.JAVASCRIPT, Language.TYPESCRIPT, Language.JSX, Language.TSX)
+        else None
+    )
+    source_context = _source_context(rel_path)
+    private_key_spans = [
+        match.span()
+        for match in re.finditer(
+            r"-----BEGIN (?:RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----",
+            text,
+        )
+    ]
 
     hits: list[_Hit] = []
     for cr in rules:
@@ -142,11 +245,20 @@ def _find_hits(text: str, rel_path: str, language: Language, rules: list[Compile
         if rule.language not in (language, Language.ANY):
             continue
         for m in cr.pattern.finditer(text):
+            if any(start < m.end() and end > m.start() for start, end in private_key_spans):
+                continue
             matched = m.group(0)
             first = bisect_right(starts, m.start()) - 1
             last = bisect_right(starts, max(m.end() - 1, m.start())) - 1
             col = m.start() - starts[first]
             in_comment = any(s <= col < e for s, e in spans[first])
+            if (
+                js_strings is not None
+                and rule.evidence_type == EvidenceType.API_CALL
+                and any(s <= col < e for s, e in js_strings[first])
+                and not in_comment
+            ):
+                continue
 
             size = None
             if cr.size_pattern and (sm := cr.size_pattern.search(matched)):
@@ -181,6 +293,10 @@ def _find_hits(text: str, rel_path: str, language: Language, rules: list[Compile
                 etype = EvidenceType.API_CALL
                 conf = Confidence.HIGH if resolved else Confidence.MEDIUM
 
+            excerpt = matched
+            if any(start < m.end() and end > m.start() for start, end in private_key_spans):
+                excerpt = "[evidence overlaps embedded private-key material; redacted]"
+
             hits.append(
                 _Hit(
                     rule_id=rule.id,
@@ -197,8 +313,9 @@ def _find_hits(text: str, rel_path: str, language: Language, rules: list[Compile
                         evidence_type=etype,
                         detection_method=DetectionMethod.REGEX,
                         rule_id=rule.id,
-                        excerpt=matched,
+                        excerpt=excerpt,
                         confidence=conf,
+                        metadata={"source_context": source_context},
                     ),
                 )
             )
@@ -207,6 +324,7 @@ def _find_hits(text: str, rel_path: str, language: Language, rules: list[Compile
 
 def scan_source(text: str, rel_path: str, language: Language, rules: list[CompiledRule]) -> StageOutput:
     hits = _find_hits(text, rel_path, language, rules)
+    source_context = _source_context(rel_path)
 
     # A keyword hit on a line an api-call rule already matched (same algorithm)
     # adds nothing, whether or not that line is a comment.
@@ -256,6 +374,53 @@ def scan_source(text: str, rel_path: str, language: Language, rules: list[Compil
                 evidence=evidence,
             )
         )
+
+    # Keep embedded private-key content out of all serialized evidence. A key
+    # is linked to a signature operation only when both occur in the same file;
+    # this remains a co-location heuristic, not data-flow proof.
+    for key_match in re.finditer(
+        r"-----BEGIN (RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----",
+        text,
+    ):
+        key_text = key_match.group(0)
+        key_label = key_match.group(1) or ""
+        key_algorithm = "RSA" if key_label.strip() == "RSA" else "unknown"
+        fingerprint = hashlib.sha256(key_text.encode("utf-8")).hexdigest()
+        key_line = text.count("\n", 0, key_match.start()) + 1
+        signature_findings = [
+            finding
+            for finding in findings
+            if finding.algorithm == "RSA" and finding.role == CryptoRole.SIGNATURE
+        ]
+        key_evidence = Evidence(
+            file_path=rel_path,
+            line_start=key_line,
+            evidence_type=EvidenceType.KEY_FILE,
+            detection_method=DetectionMethod.REGEX,
+            rule_id="JS-PEM-PRIVATE-KEY",
+            excerpt="[embedded private-key material redacted]",
+            confidence=Confidence.LOW,
+            metadata={
+                "asset_type": "private-key",
+                "asset_fingerprint": fingerprint,
+                "source_context": source_context,
+            },
+        )
+        if signature_findings:
+            signature_finding = signature_findings[0]
+            key_evidence.metadata["relationship"] = "co-located-with-rsa-signature-operation; data-flow-unverified"
+            for operation_evidence in signature_finding.evidence:
+                operation_evidence.metadata["related_asset_fingerprint"] = fingerprint
+            signature_finding.evidence.append(key_evidence)
+        else:
+            findings.append(CryptoFinding(
+                algorithm=key_algorithm,
+                role=CryptoRole.UNDETERMINED,
+                status=FindingStatus.POTENTIAL,
+                evidence=[key_evidence],
+                evidence_gap_reason="Embedded private-key material was identified but its use and cryptographic parameters were not established.",
+                assumptions=["The key is reported by fingerprint only; its contents are never included in the assessment."],
+            ))
     # Detect algorithm selection delegated to variables/configuration rather than a
     # hard-coded literal. These are heuristic indicators, not proof of safe agility.
     dynamic_patterns = [
@@ -264,11 +429,20 @@ def scan_source(text: str, rel_path: str, language: Language, rules: list[Compil
         (r"\b(?:os\.getenv|os\.environ\.get|environ\.get)\s*\(\s*[^)]*(?:ALGORITHM|CIPHER|HASH|CRYPTO)[^)]*\)", "dynamic-env-algorithm"),
         (r"\b(?:config|settings|configuration)\s*(?:\[\s*['\"][^'\"]*(?:algorithm|cipher|hash)[^'\"]*['\"]\s*\]|\.get\s*\(\s*['\"][^'\"]*(?:algorithm|cipher|hash)[^'\"]*['\"])", "dynamic-config-algorithm"),
     ]
+    dynamic_patterns.extend([
+        (r"process\.env\.[A-Z0-9_]*(?:ALGORITHM|CIPHER|HASH|CRYPTO)[A-Z0-9_]*\b", "dynamic-js-env-algorithm"),
+        (r"(?:crypto|subtle)\.subtle\.(?:importKey|generateKey|deriveKey|deriveBits)\s*\(\s*[A-Za-z_$][\w$]*", "dynamic-js-crypto-parameters"),
+    ])
     existing_dynamic = {(e.file_path, e.line_start, e.rule_id) for f in findings for e in f.evidence}
     for pattern, rule_id in dynamic_patterns:
         for match in re.finditer(pattern, text, re.IGNORECASE):
+            if language in (Language.JAVASCRIPT, Language.TYPESCRIPT, Language.JSX, Language.TSX):
+                line_index = text.count("\n", 0, match.start())
+                col = match.start() - starts[min(line_index, len(starts) - 1)]
+                if any(start <= col < end for start, end in spans[line_index]):
+                    continue
             line = text.count("\n", 0, match.start()) + 1
-            excerpt = text.splitlines()[line - 1].strip() if line <= len(text.splitlines()) else match.group(0)
+            excerpt = match.group(0)
             if (rel_path, line, rule_id) in existing_dynamic:
                 continue
             evidence = Evidence(
@@ -276,7 +450,11 @@ def scan_source(text: str, rel_path: str, language: Language, rules: list[Compil
                 evidence_type=EvidenceType.DYNAMIC_SELECTION,
                 detection_method=DetectionMethod.REGEX, rule_id=rule_id,
                 excerpt=excerpt[:200], confidence=Confidence.MEDIUM,
-                metadata={"heuristic": "true", "selection_source": "variable-or-configuration"},
+                metadata={
+                    "heuristic": "true",
+                    "selection_source": "variable-or-configuration",
+                    "source_context": source_context,
+                },
             )
             findings.append(CryptoFinding(
                 algorithm="unknown", role=CryptoRole.UNDETERMINED, purpose="dynamic-algorithm-selection",

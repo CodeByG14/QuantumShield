@@ -3,11 +3,11 @@ Discovery pipeline: walk a project once, classify every file exactly once,
 run the applicable stages, and return findings plus an honest coverage report.
 
 Stages (chosen by file name / extension):
-  source    .py .java
-  manifest  requirements*.txt, pyproject.toml
+  source    Python, Java, JavaScript, and TypeScript source extensions
+  manifest  requirements*.txt, pyproject.toml, package.json
   x509      .pem .crt .cer .der .key
 Extension-only detection (.p12 .pfx .jks) yields a finding but is recorded as
-UNSUPPORTED in coverage, since the contents are never examined.
+unsupported-in-scope in coverage, since the contents are never examined.
 """
 
 import os
@@ -18,6 +18,7 @@ from quantumshield.common.models import (
     CoverageReport,
     CryptoFinding,
     FileRecord,
+    FileScope,
     FileStageResult,
     ScanResult,
     StageStatus,
@@ -38,8 +39,31 @@ MAX_FILE_BYTES = 2_000_000
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "node_modules",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".idea", ".vscode",
+    "vendor", ".next", ".nuxt",
 }
 X509_SUFFIXES = {".pem", ".crt", ".cer", ".der", ".key"}
+ROOT_OUTPUT_DIRS = {"dist", "build", "target", "coverage"}
+SUPPORTED_MANIFESTS = {"pyproject.toml", "package.json"}
+UNSUPPORTED_MANIFESTS = {
+    "pipfile",
+    "pipfile.lock",
+    "poetry.lock",
+    "uv.lock",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "gradle.lockfile",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+}
+UNRELATED_ASSET_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".bmp", ".tif", ".tiff",
+    ".mp3", ".wav", ".ogg", ".mp4", ".mov", ".avi", ".mkv",
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".pyc", ".pyo", ".class", ".jar", ".war", ".o", ".a", ".so", ".dll", ".exe",
+}
 
 
 def _stages_for(name: str) -> list[str]:
@@ -47,13 +71,53 @@ def _stages_for(name: str) -> list[str]:
     suffix = PurePosixPath(lower).suffix
     if suffix in LANGUAGE_BY_SUFFIX:
         return ["source"]
-    if lower == "pyproject.toml" or (lower.startswith("requirements") and lower.endswith(".txt")):
+    if lower in SUPPORTED_MANIFESTS or (lower.startswith("requirements") and lower.endswith(".txt")):
         return ["manifest"]
     if suffix in X509_SUFFIXES:
         return ["x509"]
     if is_config_candidate(name):
         return ["config"]
     return []
+
+
+def _classify_file(name: str, rel_path: str = "") -> tuple[FileScope, str, list[str]]:
+    lower = PurePosixPath(name).name.lower()
+    suffix = PurePosixPath(lower).suffix
+    stages = _stages_for(lower)
+    if "source" in stages:
+        language = LANGUAGE_BY_SUFFIX[suffix].value
+        if language in {"jsx", "tsx"}:
+            language = "javascript" if language == "jsx" else "typescript"
+        return FileScope.IN_SCOPE, f"source:{language}", stages
+    if "manifest" in stages:
+        language = "javascript" if lower == "package.json" else "python"
+        return FileScope.IN_SCOPE, f"manifest:{language}", stages
+    if "x509" in stages:
+        return FileScope.IN_SCOPE, "artifact:certificate-or-key", stages
+    if "config" in stages:
+        return FileScope.IN_SCOPE, "configuration:selected", stages
+    if lower in UNSUPPORTED_MANIFESTS or (
+        lower.endswith(".lockfile")
+        and any(part.lower() == "gradle" for part in PurePosixPath(rel_path).parts)
+    ):
+        return FileScope.UNSUPPORTED_IN_SCOPE, "manifest:unsupported-format", []
+    if suffix in {".p12", ".pfx", ".jks"}:
+        return FileScope.UNSUPPORTED_IN_SCOPE, "artifact:unsupported-container", []
+    if suffix == ".zip":
+        return FileScope.UNSUPPORTED_IN_SCOPE, "archive:nested-zip", []
+    if suffix in UNRELATED_ASSET_SUFFIXES:
+        return FileScope.EXCLUDED, "unrelated:asset-or-binary", []
+    return FileScope.EXCLUDED, "unrelated:unrecognized-format", []
+
+
+def _excluded_directory(rel: str) -> str | None:
+    parts = PurePosixPath(rel).parts[:-1]
+    for index, part in enumerate(parts):
+        if part in SKIP_DIRS:
+            return part
+        if index == 0 and part in ROOT_OUTPUT_DIRS:
+            return part
+    return None
 
 
 def _decode(data: bytes) -> tuple[str | None, str | None]:
@@ -76,11 +140,23 @@ def _run_stage(stage: str, data: bytes, rel: str, name: str, rules: list[Compile
     return scan_manifest(text, rel, name.lower())
 
 
-def _process_file(path: Path, rel: str, rules: list[CompiledRule], max_bytes: int):
+def _process_file(
+    path: Path,
+    rel: str,
+    rules: list[CompiledRule],
+    max_bytes: int,
+    stages: list[str],
+    scope: FileScope,
+    scope_category: str,
+):
     findings: list[CryptoFinding] = detect_artifact(rel)
-    stages = _stages_for(path.name)
     if not stages:
-        return FileRecord.from_stage_results(rel, []), findings
+        return FileRecord.from_stage_results(
+            rel,
+            [],
+            scope=scope,
+            scope_category=scope_category,
+        ), findings
 
     results: list[FileStageResult] = []
     try:
@@ -88,7 +164,9 @@ def _process_file(path: Path, rel: str, rules: list[CompiledRule], max_bytes: in
     except OSError as exc:
         reason = f"cannot read file: {exc.strerror or type(exc).__name__}"
         results = [FileStageResult(path=rel, stage=s, status=StageStatus.FAILED, reason=reason) for s in stages]
-        return FileRecord.from_stage_results(rel, results), findings
+        return FileRecord.from_stage_results(
+            rel, results, scope=scope, scope_category=scope_category
+        ), findings
 
     for stage in stages:
         try:
@@ -104,7 +182,9 @@ def _process_file(path: Path, rel: str, rules: list[CompiledRule], max_bytes: in
                 reason=out.reason,
             )
         )
-    return FileRecord.from_stage_results(rel, results), findings
+    return FileRecord.from_stage_results(
+        rel, results, scope=scope, scope_category=scope_category
+    ), findings
 
 
 def run_scan(
@@ -129,23 +209,42 @@ def run_scan(
             p = Path(dirpath) / d
             if p.is_symlink():
                 rel = p.relative_to(root).as_posix()
-                records.append(FileRecord.from_stage_results(rel, [], skip_reason="symlinked directory not followed"))
+                records.append(FileRecord.from_stage_results(
+                    rel,
+                    [],
+                    skip_reason="symlinked directory not followed",
+                    scope=FileScope.EXCLUDED,
+                    scope_category="excluded:symlink-directory",
+                ))
         for name in sorted(filenames):
             path = Path(dirpath) / name
             rel = path.relative_to(root).as_posix()
-            skipped_dir = next((part for part in PurePosixPath(rel).parts[:-1] if part in SKIP_DIRS), None)
+            scope, category, stages = _classify_file(name, rel)
+            skipped_dir = _excluded_directory(rel)
             if skipped_dir:
+                scope = FileScope.EXCLUDED
+                category = f"excluded:directory:{skipped_dir}"
                 reason = f"excluded by policy (directory: {skipped_dir})"
             elif path.is_symlink():
                 reason = "symlink not followed"
             elif path.stat().st_size > max_file_bytes:
                 reason = f"larger than {max_file_bytes} bytes"
+            elif scope == FileScope.EXCLUDED:
+                reason = f"outside supported scanning scope ({category})"
             else:
                 reason = None
             if reason:
-                records.append(FileRecord.from_stage_results(rel, [], skip_reason=reason))
+                records.append(FileRecord.from_stage_results(
+                    rel,
+                    [],
+                    skip_reason=reason,
+                    scope=scope,
+                    scope_category=category,
+                ))
                 continue
-            record, file_findings = _process_file(path, rel, rules, max_file_bytes)
+            record, file_findings = _process_file(
+                path, rel, rules, max_file_bytes, stages, scope, category
+            )
             records.append(record)
             findings.extend(file_findings)
 

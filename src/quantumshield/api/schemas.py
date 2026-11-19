@@ -114,6 +114,13 @@ class FindingsOut(BaseModel):
     offset: int
 
 
+class FindingFilterOptionsOut(BaseModel):
+    algorithms: list[str]
+    roles: list[str]
+    statuses: list[str]
+    risk_levels: list[str]
+
+
 class PlanRequest(StrictModel):
     assessment_id: str = Field(min_length=1, max_length=255)
 
@@ -140,6 +147,11 @@ class ComplianceOut(BaseModel):
     report: dict[str, Any]
     summary: dict[str, Any]
     generated_at: datetime
+
+
+class GeneratedReportsOut(BaseModel):
+    plan: PlanOut | None = None
+    compliance_report: ComplianceOut | None = None
 
 
 class DiffRequest(StrictModel):

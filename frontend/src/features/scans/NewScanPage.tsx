@@ -197,7 +197,7 @@ export function NewScanPage() {
     {
       value: 'sbom',
       label: 'SBOM (Software Bill of Materials)',
-      description: 'Import CycloneDX or SPDX 2.x JSON',
+      description: 'Import CycloneDX 1.x or SPDX 2.x JSON',
     },
     {
       value: 'cbom',
@@ -349,7 +349,7 @@ export function NewScanPage() {
                     selectedFile={formState.file}
                     onFileSelect={(file) => updateField('file', file)}
                     error={errors.file}
-                    helperText="CycloneDX or SPDX 2.x JSON format. Maximum 50 MB."
+                    helperText="CycloneDX 1.x or SPDX 2.x JSON format. Maximum 50 MB."
                   />
                 )}
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 
 import pytest
 
@@ -13,6 +15,7 @@ from quantumshield.engine import (
     diff,
     plan,
     scan,
+    scan_zip,
 )
 
 
@@ -36,7 +39,8 @@ def test_facade_plan_compliance_and_diff_use_existing_outputs(tmp_path):
 
     migration_plan = plan(assessment)
     assert migration_plan["source_assessment_id"] == assessment.assessment_id
-    assert migration_plan["schema_version"] == "1.0"
+    assert migration_plan["schema_version"] == "1.1"
+    assert migration_plan["plan_start_date"] == migration_plan["generated_at"][:10]
     assert json.loads(json.dumps(migration_plan)) == migration_plan
 
     compliance_report = comply(
@@ -59,6 +63,38 @@ def test_facade_plan_compliance_and_diff_use_existing_outputs(tmp_path):
         "unchanged": 0,
     }
     assert json.loads(json.dumps(difference)) == difference
+
+
+def test_scan_zip_extracts_and_assesses_archive(tmp_path):
+    archive_path = tmp_path / "project.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("src/app.js", "const h = crypto.createHash('sha256');\n")
+        archive.writestr("README.md", "demo\n")
+
+    assessment = scan_zip(archive_path)
+
+    assert isinstance(assessment, AssessmentResult)
+    assert assessment.target == str(archive_path.resolve())
+    assert any(f.algorithm == "SHA-256" for f in assessment.findings)
+
+
+def test_scan_zip_reports_nested_archives_without_unpacking_them(tmp_path):
+    nested_archive = io.BytesIO()
+    with zipfile.ZipFile(nested_archive, "w") as nested:
+        nested.writestr("src/crypto.js", "crypto.createHash('sha1');\n")
+
+    archive_path = tmp_path / "outer.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("project/nested.zip", nested_archive.getvalue())
+
+    assessment = scan_zip(archive_path)
+
+    nested_record = next(
+        file for file in assessment.coverage.files if file.path.endswith("nested.zip")
+    )
+    assert nested_record.outcome.value == "unsupported"
+    assert nested_record.reason == "nested ZIP archive is not unpacked by policy"
+    assert not any(f.algorithm == "SHA-1" for f in assessment.findings)
 
 
 def test_scan_requires_absolute_existing_target(tmp_path):
@@ -131,7 +167,7 @@ def test_scan_uses_durable_project_name_and_context_provenance(tmp_path):
         context_loaded=False,
     )
 
-    assert assessment.schema_version == "1.0"
+    assert assessment.schema_version == "1.1"
     assert assessment.project_context.project_name == "stable-project-name"
     assert assessment.target == str(workspace.resolve())
     assert any(

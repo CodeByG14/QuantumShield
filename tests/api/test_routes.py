@@ -63,6 +63,8 @@ def test_root_level_api_routes_are_present_without_version_prefix():
         "/scans/{scan_run_id}/assessment",
         "/assessments/{assessment_id}",
         "/assessments/{assessment_id}/findings",
+        "/assessments/{assessment_id}/finding-filter-options",
+        "/assessments/{assessment_id}/reports",
         "/plan",
         "/plans/{plan_id}",
         "/compliance",
@@ -98,6 +100,40 @@ def test_public_scan_schema_exposes_only_four_supported_input_kinds():
     fields = schema["components"]["schemas"][name]["properties"]
     source_type = fields["source_type"]
     assert source_type["enum"] == ["github_repository", "zip_archive", "sbom", "cbom"]
+
+
+def test_finding_filter_options_are_distinct_and_assessment_scoped():
+    app = create_app()
+    endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/assessments/{assessment_id}/finding-filter-options"
+        and "GET" in getattr(route, "methods", set())
+    )
+    assessment_id = "assessment-123"
+    session_id = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    connection = FakeConnection([
+        FakeResult(row={"assessment_id": assessment_id}),
+        FakeResult(row={
+            "algorithms": ["AES", "RSA"],
+            "roles": ["encryption", "signature"],
+            "statuses": ["confirmed", "potential"],
+            "risk_levels": ["high", "low"],
+        }),
+    ])
+
+    result = endpoint(assessment_id, FakePool(connection), {"session_id": session_id})
+
+    assert result == {
+        "algorithms": ["AES", "RSA"],
+        "roles": ["encryption", "signature"],
+        "statuses": ["confirmed", "potential"],
+        "risk_levels": ["high", "low"],
+    }
+    assert connection.queries[0][1] == (assessment_id, session_id)
+    assert "array_agg(DISTINCT algorithm" in connection.queries[1][0]
+    assert "WHERE assessment_id = %s" in connection.queries[1][0]
+    assert connection.queries[1][1] == (assessment_id,)
 
 
 def test_delete_project_removes_owned_project_when_it_has_no_active_scans():

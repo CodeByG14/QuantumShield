@@ -17,8 +17,9 @@ POSTGRES_DB=quantumshield_db
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=your-local-password
 POSTGRES_PORT=5433
-# Optional; these are the default development frontend origins.
-QUANTUMSHIELD_CORS_ORIGINS=http://127.0.0.1:5173,http://localhost:5173
+# Frontend origin allowed to use the API.
+QUANTUMSHIELD_CORS_ORIGINS=http://localhost:5173
+QUANTUMSHIELD_COOKIE_SECURE=false
 ```
 
 `POSTGRES_HOST` defaults to `127.0.0.1`. An optional `DATABASE_URL` can override the individual settings. Do not commit `.env`. CORS only allows the explicitly listed origins; wildcard origins are rejected. Use the same hostname in the browser for frontend and API (both `127.0.0.1`, or both `localhost`) so the strict same-site session cookie is sent as intended. Browser `fetch` calls to the API must use `credentials: "include"`.
@@ -59,8 +60,10 @@ uv run pytest -q tests/api
 | `GET` | `/scans/{scan_run_id}/assessment` | Get the completed assessment |
 | `GET` | `/assessments/{assessment_id}` | Get an assessment snapshot |
 | `GET` | `/assessments/{assessment_id}/findings` | Filter/paginate searchable findings |
-| `POST`, `GET` | `/plan`, `/plans/{plan_id}` | Generate and retrieve a migration plan |
-| `POST`, `GET` | `/compliance`, `/compliance/{report_id}` | Generate and retrieve a compliance report |
+| `GET` | `/assessments/{assessment_id}/finding-filter-options` | List distinct algorithm, role, status and risk-level choices for that assessment |
+| `GET` | `/assessments/{assessment_id}/reports` | Retrieve the saved migration plan and compliance report, if generated |
+| `POST`, `GET` | `/plan`, `/plans/{plan_id}` | Generate once per assessment and retrieve the saved migration plan |
+| `POST`, `GET` | `/compliance`, `/compliance/{report_id}` | Generate once per assessment, using the current date by default, and retrieve the saved compliance report |
 | `POST`, `GET` | `/diff`, `/diffs/{diff_id}` | Compare two assessments from the same project and retrieve that comparison |
 
 No `/api/v1/` prefix is used.
@@ -78,13 +81,14 @@ Optional fields: `project_id` to attach the scan to an existing project, `projec
 
 A new project is created when `project_id` is omitted. A fresh `workspace_id` UUID is generated per scan and used for `/tmp/quantumshield-workspaces/<workspace_id>` by default. The persistent `project_id`, scan-run UUID, workspace UUID and engine-generated assessment ID are distinct values. The database stores the workspace UUID, not the absolute path. The workspace is deleted on both successful and failed processing.
 
-Upload limit: 50 MiB. ZIP extraction limits are 10,000 entries, 100 MiB per member and 500 MiB expanded overall. Archive traversal, symlink and special filesystem entries are rejected. GitHub input is limited to public HTTPS URLs on `github.com`; the backend does not accept credentials, query strings, fragments, non-canonical paths, or arbitrary hostnames.
+Upload limit: 50 MiB. ZIP extraction limits are 10,000 entries, 100 MiB per member, 500 MiB expanded overall and a 1,000:1 maximum member compression ratio. Absolute, traversal, non-canonical, duplicate, case-colliding and file/directory-conflicting paths are rejected, as are encrypted members, symlinks and special filesystem entries. Nested ZIPs are not unpacked and remain visible as unsupported files in coverage. GitHub input is limited to public HTTPS URLs on `github.com`; the backend does not accept credentials, query strings, fragments, non-canonical paths, or arbitrary hostnames.
 
 ### BOM import behavior
 
-- **SBOM:** JSON in CycloneDX format or SPDX 2.x format. It emits potential inventory findings only for a bounded allowlist of recognizable cryptographic library packages. It does not infer algorithms from arbitrary dependency names. Package presence is not proof of runtime use.
+- **SBOM:** CycloneDX JSON 1.x or SPDX JSON 2.x. The importer reads common inventory fields across CycloneDX minor versions rather than validating against a single pinned schema; it emits potential findings only for a bounded allowlist of recognizable cryptographic-library packages. Other JSON shapes/formats are rejected rather than guessed. Package presence is not proof of runtime use.
 - **CBOM:** CycloneDX JSON; imports components with `type=cryptographic-asset`. QuantumShield properties are preserved where compatible with the engine model. Findings from external BOMs are downgraded to potential unless a confirmed/high-confidence QuantumShield status is present.
 - BOM scans preserve provenance limitations to make clear that the source code was not rescanned. They do not claim full SBOM/CBOM schema validation against every vendor extension.
+- SBOM uploads use the shared `engine.sbom()` parser and assessment pipeline. The scan run stores upload metadata and a source fingerprint; the assessment snapshot and searchable finding projections are persisted transactionally. Plan and compliance routes consume the stored assessment ID and preserve assessment/plan linkage. Invalid BOM content marks the scan failed without persisting an assessment.
 
 ## Session and data isolation
 

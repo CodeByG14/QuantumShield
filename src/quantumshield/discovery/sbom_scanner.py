@@ -5,8 +5,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft7Validator
-
 from quantumshield.common.models import (
     Confidence,
     CoverageReport,
@@ -86,46 +84,52 @@ def _relationship_label(component_ref: str | None, dependencies: list[dict[str, 
     return "unknown"
 
 
-def _load_schema(schema_path: Path) -> Draft7Validator:
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    return Draft7Validator(schema)
-
-
 def _validate_cyclonedx(payload: dict[str, Any]) -> None:
-    schema_path = Path(__file__).resolve().parents[3] / "schemas" / "bom-1.6.schema.json"
-    if not schema_path.exists():
-        # The repo includes the schema file for local validation, but this project
-        # is intentionally conservative: if that local schema is unavailable we
-        # still accept a structurally valid subset and fail closed on malformed data.
-        if not isinstance(payload.get("bomFormat"), str) or payload.get("bomFormat") != "CycloneDX":
-            raise ValueError("CycloneDX SBOM must include a bomFormat of 'CycloneDX'.")
-        if not isinstance(payload.get("specVersion"), str) or not payload["specVersion"].startswith("1."):
-            raise ValueError("CycloneDX SBOM must include a valid specVersion string.")
-        if "components" in payload and not isinstance(payload.get("components"), list):
-            raise ValueError("CycloneDX SBOM components must be a list when present.")
-        return
+    """Validate the stable JSON fields used for inventory across CycloneDX releases.
 
-    validator = _load_schema(schema_path)
-    errors = sorted(validator.iter_errors(payload), key=lambda err: list(err.path))
-    if errors:
-        message = errors[0].message
-        raise ValueError(f"invalid CycloneDX SBOM: {message}")
+    Full-version JSON schemas are intentionally not used here: pinning the
+    importer to one schema version rejects otherwise compatible BOMs and
+    vendor extensions. The importer only consumes common inventory fields.
+    """
+    spec_version = payload.get("specVersion")
+    if payload.get("bomFormat") != "CycloneDX":
+        raise ValueError("CycloneDX SBOM must include a bomFormat of 'CycloneDX'.")
+    if not isinstance(spec_version, str) or not re.fullmatch(r"1\.\d+", spec_version):
+        raise ValueError("CycloneDX SBOM must include a supported 1.x specVersion such as '1.2'.")
+    version = payload.get("version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError("CycloneDX SBOM must include a positive integer document version.")
+    components = payload.get("components", [])
+    if not isinstance(components, list):
+        raise ValueError("CycloneDX SBOM components must be an array when present.")
+    metadata = payload.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise ValueError("CycloneDX SBOM metadata must be an object when present.")
+    if isinstance(metadata, dict) and metadata.get("component") is not None and not isinstance(metadata["component"], dict):
+        raise ValueError("CycloneDX SBOM metadata.component must be an object when present.")
+    dependencies = payload.get("dependencies", [])
+    if not isinstance(dependencies, list) or any(not isinstance(item, dict) for item in dependencies):
+        raise ValueError("CycloneDX SBOM dependencies must be an array of objects when present.")
 
 
 def _iter_cyclonedx_components(components: Any):
     if not isinstance(components, list):
-        return []
+        raise ValueError("CycloneDX SBOM components must be an array.")
     stack = list(reversed(components))
-    visited: list[dict[str, Any]] = []
+    visited = 0
     while stack:
         component = stack.pop()
         if not isinstance(component, dict):
-            continue
-        visited.append(component)
+            raise ValueError("CycloneDX SBOM components must contain only objects.")
+        visited += 1
+        if visited > 100_000:
+            raise ValueError("CycloneDX SBOM contains too many components to import safely.")
+        yield component
         nested = component.get("components")
+        if nested is not None and not isinstance(nested, list):
+            raise ValueError("CycloneDX component components must be an array when present.")
         if isinstance(nested, list):
             stack.extend(reversed(nested))
-    return visited
 
 
 def _iter_spdx_packages(packages: Any):
@@ -196,9 +200,10 @@ def _sbom_finding_for_component(
     )
 
 
-def parse_sbom_file(path: str | Path) -> ScanResult:
+def parse_sbom_file(path: str | Path, *, input_name: str | None = None) -> ScanResult:
     """Parse validated CycloneDX or SPDX JSON SBOM data into a QuantumShield ScanResult."""
     file_path = Path(path)
+    evidence_path = input_name or file_path.name
     if not file_path.is_file():
         raise FileNotFoundError(f"SBOM file not found: {file_path}")
     try:
@@ -209,24 +214,19 @@ def parse_sbom_file(path: str | Path) -> ScanResult:
         raise ValueError("SBOM JSON document must be an object at the top level.")
 
     findings: list[CryptoFinding] = []
-    recognized: list[str] = []
     component_map: dict[str, dict[str, Any]] = {}
     dependencies: list[dict[str, Any]] = []
 
     if payload.get("bomFormat") == "CycloneDX":
         spec_version = str(payload.get("specVersion", "")).strip()
-        if not spec_version:
-            raise ValueError("CycloneDX SBOM is missing specVersion.")
-        if spec_version != "1.6":
-            raise ValueError(f"Unsupported CycloneDX specVersion {spec_version!r}; supported subset is CycloneDX 1.6.")
-        if not isinstance(payload.get("components"), list):
-            raise ValueError("CycloneDX SBOM must include a components array.")
         _validate_cyclonedx(payload)
         deps = payload.get("dependencies") if isinstance(payload.get("dependencies"), list) else []
         dependencies = [d for d in deps if isinstance(d, dict)]
-        for component in _iter_cyclonedx_components(payload.get("components")):
-            if not isinstance(component, dict):
-                continue
+        metadata = payload.get("metadata")
+        root_components = list(payload.get("components", []))
+        if isinstance(metadata, dict) and isinstance(metadata.get("component"), dict):
+            root_components.insert(0, metadata["component"])
+        for component in _iter_cyclonedx_components(root_components):
             ref = str(component.get("bom-ref") or component.get("name") or "").strip()
             if ref:
                 component_map[ref] = component
@@ -238,18 +238,23 @@ def parse_sbom_file(path: str | Path) -> ScanResult:
             package_id = component.get("bom-ref") or f"{name}:{version if (version := str(component.get('version') or '')) else 'unknown'}"
             findings.append(_sbom_finding_for_component(
                 component=component,
-                input_name=file_path.name,
+                input_name=evidence_path,
                 format_name="CycloneDX",
                 format_version=spec_version,
                 relationship=relationship,
                 package_id=str(package_id)[:2048],
             ))
-            recognized.append(name)
 
-    elif isinstance(payload.get("spdxVersion"), str) and payload["spdxVersion"].startswith("SPDX-2."):
-        packages = _iter_spdx_packages(payload.get("packages"))
-        if not isinstance(packages, list):
+    elif (
+        isinstance(payload.get("spdxVersion"), str)
+        and re.fullmatch(r"SPDX-2\.\d+", payload["spdxVersion"])
+    ):
+        raw_packages = payload.get("packages")
+        if not isinstance(raw_packages, list):
             raise ValueError("SPDX SBOM must include a packages array.")
+        packages = _iter_spdx_packages(raw_packages)
+        if len(packages) != len(raw_packages):
+            raise ValueError("SPDX SBOM packages must contain only objects.")
         for package in packages:
             name = str(package.get("name") or "").strip()
             refs = package.get("externalRefs") if isinstance(package.get("externalRefs"), list) else []
@@ -267,21 +272,20 @@ def parse_sbom_file(path: str | Path) -> ScanResult:
                     "licenses": package.get("licenseConcluded"),
                     "hashes": package.get("checksums"),
                 },
-                input_name=file_path.name,
+                input_name=evidence_path,
                 format_name="SPDX",
                 format_version=str(payload.get("spdxVersion", "unknown")),
                 relationship=relationship,
                 package_id=str(package.get("SPDXID") or name)[:2048],
             ))
-            recognized.append(name)
 
     else:
-        raise ValueError("Unsupported or unrecognized SBOM format; supported inputs are CycloneDX JSON 1.6 and SPDX JSON 2.x.")
+        raise ValueError(
+            "Unsupported or unrecognized SBOM format; supported inputs are CycloneDX JSON "
+            "(numeric specVersion) and SPDX JSON 2.x."
+        )
 
-    records = [FileRecord(path=file_path.name, outcome="analyzed")]  # type: ignore[arg-type]
-    if not findings:
-        # The SBOM was valid and parsed, but no recognized crypto libraries were identified.
-        records = [FileRecord(path=file_path.name, outcome="analyzed")]  # type: ignore[arg-type]
+    records = [FileRecord(path=evidence_path, outcome="analyzed")]  # type: ignore[arg-type]
     return ScanResult(findings=assign_ids(findings), coverage=CoverageReport.from_records(records))
 
 
