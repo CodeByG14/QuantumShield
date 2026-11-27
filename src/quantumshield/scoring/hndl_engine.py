@@ -201,6 +201,17 @@ def assess_finding(
     context_provenance: dict[str, str] = {}
     profile = quantum_profile(finding)
     algorithm = finding.algorithm.strip().upper().replace("_", "-")
+    source_contexts = {
+        evidence.metadata.get("source_context")
+        for evidence in finding.evidence
+        if evidence.metadata.get("source_context")
+    }
+    source_context = next(iter(source_contexts)) if len(source_contexts) == 1 else "unknown"
+    contextual_code = source_context in {"test", "build-tooling", "generated"}
+    if source_context != "unknown":
+        explanation.append(
+            f"Source context is classified as {source_context}; this path classification does not establish production deployment or runtime use."
+        )
     
     # Get asset-specific context if available
     asset_context = context.get_asset_context(finding)
@@ -293,7 +304,7 @@ def assess_finding(
             f"The weighted base score is {baseline_score:.2f}/100; the reported score is {risk_score:.2f}/100 ({risk_level.value})."
         )
         
-        provisional = bool(missing) or finding.status == FindingStatus.POTENTIAL or finding.confidence in (Confidence.LOW, Confidence.UNKNOWN)
+        provisional = bool(missing) or finding.status == FindingStatus.POTENTIAL or finding.confidence in (Confidence.LOW, Confidence.UNKNOWN) or contextual_code
         
         return RiskAssessment(
             finding_id=finding.finding_id or "",
@@ -319,9 +330,39 @@ def assess_finding(
 
     if finding.role == CryptoRole.MAC:
         explanation.append(
-            "Message-authentication-code findings are outside the current HNDL confidentiality score; assess the construction and key strength separately."
+            "Message-authentication-code findings are not ordinary unkeyed hashes and are outside the current HNDL confidentiality score; assess the construction, key strength, and usage context separately."
         )
-        return _empty_assessment(finding, RiskKind.NOT_HNDL_APPLICABLE, explanation)
+        return _empty_assessment(
+            finding,
+            RiskKind.NOT_HNDL_APPLICABLE,
+            explanation,
+            missing=["mac_key_strength", "mac_usage_context"],
+            provisional=True,
+        )
+
+    if finding.role == CryptoRole.KEY_DERIVATION:
+        explanation.append(
+            "Key-derivation use is inventoried, but the current risk policy does not score KDF security without work-factor and password/key context."
+        )
+        return _empty_assessment(
+            finding,
+            RiskKind.NOT_ASSESSED,
+            explanation,
+            missing=["key-derivation-parameters", "key-derivation-purpose"],
+            provisional=True,
+        )
+
+    if finding.role == CryptoRole.RANDOM_GENERATION:
+        explanation.append(
+            "Random-generation API use is inventoried; this finding alone does not establish an algorithm vulnerability or entropy-source quality."
+        )
+        return _empty_assessment(
+            finding,
+            RiskKind.NOT_ASSESSED,
+            explanation,
+            missing=["randomness-purpose", "entropy-source"],
+            provisional=True,
+        )
 
     if algorithm in {"UNKNOWN", "", "UNIDENTIFIED CRYPTOGRAPHIC MATERIAL"} or algorithm.startswith("LIBRARY:") or profile is None or profile.score is None:
         explanation.append(
@@ -536,7 +577,7 @@ def assess_finding(
 
     if conservative_role_assumption:
         _add_missing(missing, "cryptographic_role")
-    provisional = bool(missing) or conservative_role_assumption or finding.status == FindingStatus.POTENTIAL or finding.confidence in (Confidence.LOW, Confidence.UNKNOWN)
+    provisional = bool(missing) or conservative_role_assumption or finding.status == FindingStatus.POTENTIAL or finding.confidence in (Confidence.LOW, Confidence.UNKNOWN) or contextual_code
 
     # Deterministic order makes JSON diffs and tests stable.
     missing = sorted(missing)

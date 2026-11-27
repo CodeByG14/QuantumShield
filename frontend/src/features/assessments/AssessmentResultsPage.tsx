@@ -61,7 +61,7 @@ export function AssessmentResultsPage() {
     <div>
       <PageHeader
         title="Assessment Results"
-        description={`Full assessment data for scan ${scanId}`}
+        description="Assessment coverage, findings, and analysis details"
         backAction={
           <Button variant="ghost" onClick={() => navigate(-1)}>
             ← Back
@@ -86,6 +86,75 @@ export function AssessmentResultsPage() {
       />
 
       <div className="space-y-6 max-w-6xl">
+        {assessment.coverage && (
+          <Card>
+            <CardHeader>
+              <h2 className="text-lg font-semibold text-text-0">Scan Coverage</h2>
+            </CardHeader>
+            <CardBody>
+              <dl className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div>
+                  <dt className="text-sm text-text-3 mb-1">File coverage</dt>
+                  <dd className="text-lg font-semibold text-text-0">
+                    {assessment.coverage.file_coverage_percent ?? 0}%
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-text-3 mb-1">In-scope coverage</dt>
+                  <dd className="text-lg font-semibold text-text-0">
+                    {assessment.coverage.in_scope_coverage_percent ?? 0}%
+                  </dd>
+                </div>
+                {[
+                  ['Discovered', assessment.coverage.files_discovered],
+                  ['Analyzed', assessment.coverage.files_analyzed],
+                  ['In scope', assessment.coverage.files_in_scope],
+                  ['In-scope analyzed', assessment.coverage.files_in_scope_analyzed],
+                  ['Unsupported in scope', assessment.coverage.files_unsupported_in_scope],
+                  ['Excluded', assessment.coverage.files_excluded],
+                  ['Partial', assessment.coverage.files_partial],
+                  ['Failed', assessment.coverage.files_failed],
+                  ['Unsupported', assessment.coverage.files_unsupported],
+                  ['Skipped', assessment.coverage.files_skipped],
+                ].map(([label, count]) => (
+                  <div key={String(label)}>
+                    <dt className="text-sm text-text-3 mb-1">{label}</dt>
+                    <dd className="text-lg font-semibold text-text-0">{count ?? 0}</dd>
+                  </div>
+                ))}
+              </dl>
+              {assessment.coverage.unsupported_extensions &&
+                Object.keys(assessment.coverage.unsupported_extensions).length > 0 && (
+                  <div className="mt-4">
+                    <h3 className="text-sm font-medium text-text-2 mb-2">Unsupported files by extension</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {Object.entries(assessment.coverage.unsupported_extensions).map(([extension, count]) => (
+                        <span key={extension} className="text-xs text-text-2 bg-dark-primary px-2 py-1 rounded">
+                          {extension}: {String(count)}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+            </CardBody>
+          </Card>
+        )}
+
+        {Array.isArray(assessment.limitations) && assessment.limitations.length > 0 && (
+          <Card>
+            <CardHeader>
+              <h2 className="text-lg font-semibold text-text-0">Assessment Limitations</h2>
+            </CardHeader>
+            <CardBody>
+              <ul className="list-disc list-inside space-y-1 text-sm text-text-2">
+                {assessment.limitations.map((limitation: string, index: number) => (
+                  <li key={`${index}-${limitation}`}>{limitation}</li>
+                ))}
+              </ul>
+            </CardBody>
+          </Card>
+        )}
+
         {/* Assessment Metadata */}
         <Card>
           <CardHeader>
@@ -93,10 +162,6 @@ export function AssessmentResultsPage() {
           </CardHeader>
           <CardBody>
             <dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <dt className="text-sm text-text-3 mb-1">Assessment ID</dt>
-                <dd className="text-sm font-mono text-text-0">{assessmentId}</dd>
-              </div>
               <div>
                 <dt className="text-sm text-text-3 mb-1">Schema Version</dt>
                 <dd className="text-sm text-text-0">{assessment.schema_version || 'N/A'}</dd>

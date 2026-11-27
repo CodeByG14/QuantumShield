@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -61,11 +62,276 @@ def _rootfs_prerequisite(item: dict[str, Any]) -> str:
     )
 
 
+def _estimate_effort(task: MigrationTask) -> tuple[float, float]:
+    if task.action_type == "no-action-needed":
+        return 0.0, 0.0
+    bases = {
+        "INVESTIGATION": (1.0, 2.0),
+        "CLASSICAL_HYGIENE": (1.0, 3.0),
+        "DEPENDENCY": (2.0, 6.0),
+        "PQC_MIGRATION": (
+            (8.0, 20.0)
+            if task.source_role in {"key-establishment", "signature"}
+            else (4.0, 10.0)
+        ),
+    }
+    minimum, maximum = bases.get(task.category, (1.0, 3.0))
+    additional_locations = max(0, len(set(task.affected_locations)) - 1)
+    minimum = min(20.0, minimum + 0.5 * additional_locations)
+    maximum = min(40.0, maximum + 1.0 * additional_locations)
+    return minimum, max(minimum, maximum)
+
+
+def _wave_for_task(task: MigrationTask, risk: Any | None) -> int:
+    if task.action_type == "no-action-needed":
+        return 4
+    risk_level = getattr(getattr(risk, "risk_level", None), "value", None)
+    escalations = getattr(risk, "escalations", []) or []
+    if risk_level in {"critical", "very-high"} and any(
+        "mosca" in str(item).casefold() for item in escalations
+    ):
+        return 1
+    if task.category == "INVESTIGATION" and task.effort_person_days_max <= 2:
+        return 1
+    if task.action_type == "urgent-classical":
+        return 2
+    if risk_level in {"critical", "very-high", "high"}:
+        return 2
+    if risk_level == "moderate":
+        return 3
+    if risk_level == "low":
+        return 4
+    if task.wave in {1, 2, 3, 4}:
+        return task.wave
+    return 4
+
+
+def _mosca_check(
+    task: MigrationTask,
+    *,
+    finding: Any | None,
+    risk: Any | None,
+    context: Any,
+) -> dict[str, Any]:
+    if getattr(getattr(risk, "risk_kind", None), "value", None) != "hndl-confidentiality":
+        return {"applicable": False, "status": "not-applicable", "margin_years": None}
+
+    asset_context = context.get_asset_context(finding) if finding is not None else None
+    confidentiality_years = (
+        getattr(asset_context, "confidentiality_years", None)
+        if asset_context is not None else None
+    )
+    if confidentiality_years is None:
+        confidentiality_years = context.confidentiality_years
+    threat_horizon_year = (
+        getattr(asset_context, "threat_horizon_year", None)
+        if asset_context is not None else None
+    )
+    if threat_horizon_year is None:
+        threat_horizon_year = context.threat_horizon_year
+
+    missing = []
+    if confidentiality_years is None:
+        missing.append("confidentiality_years")
+    if threat_horizon_year is None:
+        missing.append("threat_horizon_year")
+    if missing:
+        return {
+            "applicable": True,
+            "status": "insufficient-inputs",
+            "margin_years": None,
+            "missing_inputs": missing,
+            "assumptions": [],
+            "assessment_escalations": list(getattr(risk, "escalations", []) or []),
+        }
+
+    completion_year = date.fromisoformat(
+        task.end_date or datetime.now(timezone.utc).date().isoformat()
+    ).year
+    margin = float(threat_horizon_year) - completion_year - float(confidentiality_years)
+    return {
+        "applicable": True,
+        "status": "within-horizon" if margin >= 0 else "exceeds-horizon",
+        "margin_years": round(margin, 2),
+        "confidentiality_years": float(confidentiality_years),
+        "threat_horizon_year": int(threat_horizon_year),
+        "completion_year": completion_year,
+        "assessment_escalations": list(getattr(risk, "escalations", []) or []),
+        "assumptions": [
+            "Planned completion is estimated from task wave capacity; calendar-year granularity is used for the horizon comparison."
+        ],
+    }
+
+
+def _schedule_tasks(
+    tasks: list[MigrationTask],
+    *,
+    findings_by_id: dict[str | None, Any],
+    risks_by_id: dict[str, Any],
+    context: Any,
+    plan_start: date,
+    weekly_capacity_person_days: float,
+) -> None:
+    for task in tasks:
+        finding = findings_by_id.get(task.finding_id)
+        risk = risks_by_id.get(task.finding_id or "")
+        task.effort_person_days_min, task.effort_person_days_max = _estimate_effort(task)
+        task.wave = _wave_for_task(task, risk)
+
+    key_tasks = [
+        task for task in tasks
+        if task.source_role == "key-establishment"
+        and task.category == "PQC_MIGRATION"
+        and task.action_type == "migrate"
+    ]
+    signature_tasks = [
+        task for task in tasks
+        if task.source_role == "signature"
+        and task.category == "PQC_MIGRATION"
+        and task.action_type == "migrate"
+    ]
+    for signature_task in signature_tasks:
+        signature_finding = findings_by_id.get(signature_task.finding_id)
+        signature_paths = {
+            evidence.file_path for evidence in getattr(signature_finding, "evidence", [])
+            if evidence.file_path
+        }
+        for key_task in key_tasks:
+            if key_task.wave != signature_task.wave:
+                continue
+            key_finding = findings_by_id.get(key_task.finding_id)
+            key_paths = {
+                evidence.file_path for evidence in getattr(key_finding, "evidence", [])
+                if evidence.file_path
+            }
+            if signature_paths & key_paths and key_task.task_id not in signature_task.depends_on:
+                signature_task.depends_on.append(key_task.task_id)
+
+    _validate_task_dependencies(tasks)
+    wave_start = plan_start
+    scheduled_end: dict[str, date] = {}
+    scheduled_ids: set[str] = set()
+    for wave in range(1, 5):
+        pending = [task for task in tasks if task.wave == wave]
+        cursor = 0.0
+        wave_ends: list[date] = []
+        while pending:
+            ready = [task for task in pending if set(task.depends_on) <= scheduled_ids]
+            if not ready:
+                raise ValueError(f"Migration task dependencies cannot be scheduled in wave W{wave}")
+            task = min(ready, key=lambda item: (item.priority, item.task_id))
+            pending.remove(task)
+            offset_start = math.floor(cursor / weekly_capacity_person_days * 7)
+            dependency_ends = [
+                scheduled_end[dependency]
+                for dependency in task.depends_on
+                if dependency in scheduled_end
+            ]
+            if dependency_ends:
+                offset_start = max(
+                    offset_start,
+                    (max(dependency_ends) - wave_start).days + 1,
+                )
+            work_cursor = max(
+                cursor,
+                offset_start / 7 * weekly_capacity_person_days,
+            )
+            if task.effort_person_days_max > 0:
+                offset_end = max(
+                    offset_start,
+                    math.ceil(
+                        (work_cursor + task.effort_person_days_max)
+                        / weekly_capacity_person_days
+                        * 7
+                    ) - 1,
+                )
+            else:
+                offset_end = offset_start
+            start = wave_start + timedelta(days=offset_start)
+            end = wave_start + timedelta(days=offset_end)
+            task.start_date = start.isoformat()
+            task.end_date = end.isoformat()
+            task.mosca_check = _mosca_check(
+                task, finding=findings_by_id.get(task.finding_id),
+                risk=risks_by_id.get(task.finding_id or ""), context=context,
+            )
+            wave_ends.append(end)
+            cursor = work_cursor + task.effort_person_days_max
+            scheduled_end[task.task_id] = end
+            scheduled_ids.add(task.task_id)
+        if wave_ends:
+            wave_start = max(wave_ends) + timedelta(days=1)
+
+
+def _validate_task_dependencies(tasks: list[MigrationTask]) -> None:
+    tasks_by_id = {task.task_id: task for task in tasks}
+    known = set(tasks_by_id)
+    graph = {task.task_id: set(task.depends_on) for task in tasks}
+    for task_id, dependencies in graph.items():
+        missing = dependencies - known
+        if missing:
+            raise ValueError(f"{task_id} has unknown task dependencies: {', '.join(sorted(missing))}")
+        if task_id in dependencies:
+            raise ValueError(f"{task_id} cannot depend on itself")
+        for dependency in dependencies:
+            dependency_wave = tasks_by_id[dependency].wave
+            task_wave = tasks_by_id[task_id].wave
+            if dependency_wave is not None and task_wave is not None and dependency_wave > task_wave:
+                raise ValueError(f"{task_id} depends on a task in a later migration wave")
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(task_id: str) -> None:
+        if task_id in visiting:
+            raise ValueError(f"Migration task dependency cycle detected at {task_id}")
+        if task_id in visited:
+            return
+        visiting.add(task_id)
+        for dependency in graph[task_id]:
+            visit(dependency)
+        visiting.remove(task_id)
+        visited.add(task_id)
+
+    for task_id in graph:
+        visit(task_id)
+
+
+def _wave_summaries(
+    tasks: list[MigrationTask],
+    plan_start: date,
+    weekly_capacity_person_days: float,
+) -> list[dict[str, Any]]:
+    summaries = []
+    for wave in range(1, 5):
+        wave_tasks = [task for task in tasks if task.wave == wave]
+        if not wave_tasks:
+            continue
+        minimum = round(sum(task.effort_person_days_min for task in wave_tasks), 2)
+        maximum = round(sum(task.effort_person_days_max for task in wave_tasks), 2)
+        start = min(date.fromisoformat(task.start_date) for task in wave_tasks if task.start_date)
+        end = max(date.fromisoformat(task.end_date) for task in wave_tasks if task.end_date)
+        summaries.append({
+            "wave": f"W{wave}",
+            "task_count": len(wave_tasks),
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "effort_person_days": {"minimum": minimum, "maximum": maximum},
+            "weekly_capacity_person_days": weekly_capacity_person_days,
+            "informational_no_action_count": sum(
+                task.action_type == "no-action-needed" for task in wave_tasks
+            ),
+        })
+    return summaries
+
+
 def build_migration_plan(
     assessment: AssessmentResult,
     *,
     plan_id: str | None = None,
     registry: MigrationRecommendationRegistry | None = None,
+    start_date: date | str | None = None,
+    weekly_capacity_person_days: float = 10.0,
 ) -> dict[str, Any]:
     """Build migration plan from an assessment.
 
@@ -79,9 +345,36 @@ def build_migration_plan(
     """
     if registry is None:
         registry = MigrationRecommendationRegistry()
+    generated_at = datetime.now(timezone.utc)
+    if isinstance(start_date, str):
+        try:
+            plan_start = date.fromisoformat(start_date)
+        except ValueError as exc:
+            raise ValueError("start_date must be an ISO date (YYYY-MM-DD)") from exc
+    elif start_date is None:
+        plan_start = generated_at.date()
+    elif isinstance(start_date, datetime):
+        plan_start = start_date.date()
+    elif isinstance(start_date, date):
+        plan_start = start_date
+    else:
+        raise ValueError("start_date must be an ISO date or date object")
+    if not math.isfinite(weekly_capacity_person_days) or weekly_capacity_person_days <= 0:
+        raise ValueError("weekly_capacity_person_days must be a positive finite number")
 
     # Generate tasks
     tasks = generate_migration_tasks(assessment.findings, registry=registry)
+    findings_by_id = {finding.finding_id: finding for finding in assessment.findings}
+    risks_by_id = {risk.finding_id: risk for risk in assessment.risks}
+    _schedule_tasks(
+        tasks,
+        findings_by_id=findings_by_id,
+        risks_by_id=risks_by_id,
+        context=assessment.project_context,
+        plan_start=plan_start,
+        weekly_capacity_person_days=weekly_capacity_person_days,
+    )
+    _validate_task_dependencies(tasks)
     rootfs_libraries = _rootfs_inventory(assessment) if assessment.rootfs_coverage is not None else []
     rootfs_prerequisites = [_rootfs_prerequisite(item) for item in rootfs_libraries]
     for task in tasks:
@@ -90,11 +383,13 @@ def build_migration_plan(
     # Build plan structure
     plan = {
         "migration_plan_id": plan_id or str(uuid.uuid4()),
-        "plan_version": "1.0",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "plan_version": "1.1",
+        "generated_at": generated_at.isoformat(),
+        "plan_start_date": plan_start.isoformat(),
+        "weekly_capacity_person_days": weekly_capacity_person_days,
         "source_assessment_id": assessment.assessment_id,
         "recommendation_policy_version": registry.version,
-        "schema_version": "1.0",
+        "schema_version": "1.1",
 
         "summary": {
             "total_tasks": len(tasks),
@@ -102,15 +397,35 @@ def build_migration_plan(
             "by_action": _count_by_action(tasks),
             "by_effort": _count_by_effort(tasks),
             "by_confidence": _count_by_confidence(tasks),
+            "by_category": _count_by_category(tasks),
+            "by_wave": _count_by_wave(tasks),
+            "estimated_person_days": {
+                "minimum": round(sum(task.effort_person_days_min for task in tasks), 2),
+                "maximum": round(sum(task.effort_person_days_max for task in tasks), 2),
+                "no_action_excluded": sum(
+                    task.action_type == "no-action-needed" for task in tasks
+                ),
+            },
         },
 
         "tasks": [_task_to_dict(task) for task in tasks],
+        "waves": _wave_summaries(tasks, plan_start, weekly_capacity_person_days),
 
         "metadata": {
             "project_name": assessment.project_context.project_name,
             "target": assessment.target,
             "policy_version": assessment.policy_version,
             "findings_count": len(assessment.findings),
+            "effort_model_version": "1.0",
+            "effort_model_note": (
+                "Heuristic person-day ranges; one person-day is eight work hours. "
+                "Each additional source location adds 0.5-1.0 days, capped at 20-40 days. "
+                "No-action records contribute zero effort."
+            ),
+            "schedule_note": (
+                "Wave dates are calendar-date estimates derived sequentially from the "
+                "weekly person-day capacity; they are not delivery commitments."
+            ),
         },
 
         "advisory_notice": (
@@ -150,6 +465,9 @@ def _task_to_dict(task: MigrationTask) -> dict[str, Any]:
             "algorithm": task.source_algorithm,
             "role": task.source_role,
             "location": task.source_location,
+            "locations": task.affected_locations,
+            "context": task.source_context,
+            "evidence_references": task.evidence_references,
         },
         "recommendation": {
             "algorithm": task.recommended_algorithm,
@@ -160,14 +478,24 @@ def _task_to_dict(task: MigrationTask) -> dict[str, Any]:
         "prerequisites": task.prerequisites,
         "verification_steps": task.verification_steps,
         "effort_band": task.effort_band,
+        "effort_person_days": {
+            "minimum": task.effort_person_days_min,
+            "maximum": task.effort_person_days_max,
+        },
         "priority": task.priority,
         "confidence": task.confidence,
         "action_type": task.action_type,
         "status": task.status,
         "depends_on": task.depends_on,
+        "recommendation_id": task.recommendation_id,
+        "policy_version": task.policy_version,
+        "registry_version": task.registry_version,
+        "start_date": task.start_date,
+        "end_date": task.end_date,
+        "mosca_check": task.mosca_check,
         # Phase 2 additions
         "category": task.category,
-        "wave": task.wave,
+        "wave": f"W{task.wave}" if task.wave is not None else None,
         "timeline_months": task.timeline_months,
         "strategy_rule": task.strategy_rule,
         "kb_sources": task.kb_sources,
@@ -228,6 +556,22 @@ def _count_by_confidence(tasks: list[MigrationTask]) -> dict[str, int]:
         conf = task.confidence
         counts[conf] = counts.get(conf, 0) + 1
 
+    return counts
+
+
+def _count_by_category(tasks: list[MigrationTask]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for task in tasks:
+        counts[task.category] = counts.get(task.category, 0) + 1
+    return counts
+
+
+def _count_by_wave(tasks: list[MigrationTask]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for task in tasks:
+        if task.wave is not None:
+            label = f"W{task.wave}"
+            counts[label] = counts.get(label, 0) + 1
     return counts
 
 

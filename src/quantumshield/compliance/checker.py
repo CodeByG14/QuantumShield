@@ -35,7 +35,7 @@ def _plain(value: Any) -> Any:
 
 def _as_date(value: str | date | None) -> date:
     if value is None:
-        return date.today()
+        return datetime.now(timezone.utc).date()
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):
@@ -429,7 +429,8 @@ def check_compliance(
     plan_data = _plain(migration_plan) if migration_plan is not None else None
     if plan_data is not None and not isinstance(plan_data, Mapping):
         raise ComplianceAssessmentError("migration_plan must be an object")
-    when = _as_date(as_of)
+    generated_at = datetime.now(timezone.utc)
+    when = generated_at.date() if as_of is None else _as_date(as_of)
     ruleset = load_rules(rules_path)
     results: list[dict[str, Any]] = []
     for index, finding in enumerate(findings):
@@ -466,7 +467,7 @@ def check_compliance(
     ]
     return {
         "report_version": "1.0.0",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": generated_at.isoformat(),
         "as_of": when.isoformat(),
         "assessment_id": assessment_data["assessment_id"],
         "migration_plan_id": plan_data.get("migration_plan_id") if isinstance(plan_data, Mapping) else None,

@@ -30,3 +30,13 @@ def test_report_writer_writes_both_json_and_markdown(tmp_path):
     loaded = json.loads(json_path.read_text(encoding="utf-8"))
     assert loaded["assessment_id"] == "empty"
     assert markdown_path.read_text(encoding="utf-8").startswith("# QuantumShield Compliance Assessment")
+
+
+def test_default_as_of_date_matches_report_generation_date():
+    report = check_compliance({
+        "assessment_id": "date-consistency",
+        "project_context": {},
+        "findings": [],
+    })
+
+    assert report["as_of"] == report["generated_at"][:10]

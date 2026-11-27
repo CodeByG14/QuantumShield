@@ -4,12 +4,19 @@ import pytest
 
 from quantumshield.common.models import (
     Confidence,
+    CoverageReport,
     CryptoFinding,
     CryptoRole,
     DetectionMethod,
     Evidence,
     EvidenceType,
+    FileOutcome,
+    FileRecord,
     FindingStatus,
+    ProjectContext,
+    RiskAssessment,
+    RiskKind,
+    RiskLevel,
 )
 from quantumshield.scoring.migration_engine import (
     MigrationRecommendationRegistry,
@@ -27,6 +34,7 @@ def make_finding(
     confidence: Confidence = Confidence.HIGH,
     finding_id: str = "CRYPTO-001",
     evidence_gap_reason: str | None = None,
+    source_context: str | None = None,
 ):
     """Helper to create a test finding."""
     kwargs = {
@@ -44,6 +52,10 @@ def make_finding(
                 rule_id="TEST-001",
                 excerpt="test code",
                 confidence=confidence,
+                metadata=(
+                    {"source_context": source_context}
+                    if source_context is not None else {}
+                ),
             )
         ],
     }
@@ -188,6 +200,190 @@ def test_unable_to_analyze_findings_require_manual_review():
     assert rec.recommendation_id == "REC-099"
     assert rec.action_type == "manual-review"
     assert rec.target_algorithm is None
+
+
+@pytest.mark.parametrize("role,algorithm", [(CryptoRole.MAC, "SHA-1"), (CryptoRole.KEY_DERIVATION, "PBKDF2"), (CryptoRole.RANDOM_GENERATION, "random-generation")])
+def test_non_migration_operation_roles_go_to_investigation(role, algorithm):
+    rec = generate_migration_recommendation(make_finding(algorithm, role))
+    assert rec is not None
+    assert rec.category == "INVESTIGATION"
+    assert rec.action_type == "manual-review"
+    assert rec.target_algorithm is None
+
+
+@pytest.mark.parametrize("context", ["test", "build-tooling", "generated"])
+def test_nonproduction_context_downgrades_urgent_hash_to_investigation(context):
+    rec = generate_migration_recommendation(
+        make_finding("MD5", CryptoRole.HASH, source_context=context)
+    )
+    assert rec is not None
+    assert rec.category == "INVESTIGATION"
+    assert rec.action_type == "manual-review"
+    assert rec.target_algorithm is None
+    assert context in rec.rationale
+
+
+def _assessment(findings, risks=()):
+    from datetime import datetime, timezone
+    from quantumshield.common.models import AssessmentResult
+
+    return AssessmentResult(
+        assessment_id="plan-test",
+        scan_timestamp=datetime(2026, 10, 29, tzinfo=timezone.utc),
+        target="fixture",
+        policy_version="1.0",
+        project_context=ProjectContext(),
+        coverage=CoverageReport(
+            files_discovered=1,
+            files_eligible=1,
+            files_analyzed=1,
+            files_partial=0,
+            files_failed=0,
+            files_unsupported=0,
+            files_skipped=0,
+            file_coverage_percent=100.0,
+            files=[FileRecord(path="src/crypto.js", outcome=FileOutcome.ANALYZED)],
+        ),
+        findings=findings,
+        risks=list(risks),
+    )
+
+
+def test_plan_assigns_waves_effort_dates_and_excludes_no_action_effort():
+    from quantumshield.scoring.migration_engine import MigrationTask
+    from quantumshield.scoring.migration_plan_writer import (
+        _validate_task_dependencies,
+        build_migration_plan,
+    )
+
+    critical = make_finding("RSA", CryptoRole.KEY_ESTABLISHMENT, finding_id="CRYPTO-101")
+    critical.evidence[0].file_path = "src/key.js"
+    critical.evidence.append(Evidence(
+        file_path="src/key-rotation.js",
+        line_start=12,
+        evidence_type=EvidenceType.API_CALL,
+        detection_method=DetectionMethod.REGEX,
+        rule_id="TEST-SECOND-LOCATION",
+        excerpt="generateKeyPair()",
+        confidence=Confidence.HIGH,
+    ))
+    high = make_finding("SHA-1", CryptoRole.HASH, finding_id="CRYPTO-105")
+    moderate = make_finding("ECDH", CryptoRole.KEY_ESTABLISHMENT, finding_id="CRYPTO-102")
+    low = make_finding("RSA", CryptoRole.SIGNATURE, finding_id="CRYPTO-103")
+    no_action = make_finding("SHA-256", CryptoRole.HASH, finding_id="CRYPTO-104")
+    critical_risk = RiskAssessment(
+        finding_id="CRYPTO-101",
+        risk_kind=RiskKind.HNDL_CONFIDENTIALITY,
+        risk_score=99,
+        risk_level=RiskLevel.CRITICAL,
+        escalations=["Mosca escalation: test"],
+        confidence=Confidence.HIGH,
+        policy_version="1.0",
+    )
+    high_risk = RiskAssessment(
+        finding_id="CRYPTO-105",
+        risk_kind=RiskKind.CLASSICAL_WEAKNESS,
+        risk_score=80,
+        risk_level=RiskLevel.HIGH,
+        confidence=Confidence.HIGH,
+        policy_version="1.0",
+    )
+    moderate_risk = RiskAssessment(
+        finding_id="CRYPTO-102",
+        risk_kind=RiskKind.HNDL_CONFIDENTIALITY,
+        risk_score=55,
+        risk_level=RiskLevel.MODERATE,
+        confidence=Confidence.HIGH,
+        policy_version="1.0",
+    )
+    low_risk = RiskAssessment(
+        finding_id="CRYPTO-103",
+        risk_kind=RiskKind.SIGNATURE_TRANSITION,
+        risk_score=10,
+        risk_level=RiskLevel.LOW,
+        confidence=Confidence.HIGH,
+        policy_version="1.0",
+    )
+    assessment = _assessment(
+        [critical, moderate, low, no_action, high],
+        [critical_risk, moderate_risk, low_risk, high_risk],
+    )
+
+    first = build_migration_plan(assessment, plan_id="stable", start_date="2026-10-29")
+    second = build_migration_plan(assessment, plan_id="stable", start_date="2026-10-29")
+    tasks = {task["finding_id"]: task for task in first["tasks"]}
+
+    assert tasks["CRYPTO-101"]["wave"] == "W1"
+    assert tasks["CRYPTO-102"]["wave"] == "W3"
+    assert tasks["CRYPTO-103"]["wave"] == "W4"
+    assert tasks["CRYPTO-105"]["wave"] == "W2"
+    assert tasks["CRYPTO-101"]["effort_person_days"] == {"minimum": 8.5, "maximum": 21.0}
+    assert tasks["CRYPTO-104"]["effort_person_days"] == {"minimum": 0.0, "maximum": 0.0}
+    assert tasks["CRYPTO-101"]["mosca_check"]["status"] == "insufficient-inputs"
+    assert first["tasks"] == second["tasks"]
+    assert first["waves"] == second["waves"]
+    assert first["summary"]["estimated_person_days"]["no_action_excluded"] == 1
+    assert all(not task["depends_on"] for task in first["tasks"])
+
+    def task(task_id, depends_on):
+        return MigrationTask(
+            task_id=task_id,
+            finding_id=None,
+            affected_component=None,
+            source_algorithm="RSA",
+            source_role="signature",
+            source_location=None,
+            recommended_algorithm=None,
+            recommendation_standard=None,
+            rationale="test",
+            depends_on=depends_on,
+        )
+
+    with pytest.raises(ValueError, match="dependency cycle"):
+        _validate_task_dependencies([
+            task("TASK-001", ["TASK-002"]),
+            task("TASK-002", ["TASK-001"]),
+        ])
+
+
+def test_same_component_key_establishment_precedes_signature_migration():
+    from quantumshield.scoring.migration_plan_writer import build_migration_plan
+
+    key_finding = make_finding(
+        "RSA", CryptoRole.KEY_ESTABLISHMENT, finding_id="CRYPTO-201"
+    )
+    signature_finding = make_finding(
+        "RSA", CryptoRole.SIGNATURE, finding_id="CRYPTO-202"
+    )
+    key_risk = RiskAssessment(
+        finding_id="CRYPTO-201",
+        risk_kind=RiskKind.HNDL_CONFIDENTIALITY,
+        risk_score=80,
+        risk_level=RiskLevel.HIGH,
+        confidence=Confidence.HIGH,
+        policy_version="1.0",
+    )
+    signature_risk = RiskAssessment(
+        finding_id="CRYPTO-202",
+        risk_kind=RiskKind.SIGNATURE_TRANSITION,
+        risk_score=80,
+        risk_level=RiskLevel.HIGH,
+        confidence=Confidence.HIGH,
+        policy_version="1.0",
+    )
+    plan = build_migration_plan(
+        _assessment(
+            [key_finding, signature_finding],
+            [key_risk, signature_risk],
+        ),
+        plan_id="component-dependency",
+        start_date="2026-10-29",
+    )
+    tasks = {task["finding_id"]: task for task in plan["tasks"]}
+
+    assert tasks["CRYPTO-201"]["wave"] == tasks["CRYPTO-202"]["wave"] == "W2"
+    assert tasks["CRYPTO-201"]["task_id"] in tasks["CRYPTO-202"]["depends_on"]
+    assert tasks["CRYPTO-202"]["start_date"] > tasks["CRYPTO-201"]["end_date"]
 
 
 def test_ml_kem_not_recommended_for_signatures():

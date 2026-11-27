@@ -119,20 +119,8 @@ export function ProjectDetailPage() {
           <CardBody>
             <dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <dt className="text-sm text-text-3 mb-1">Project ID</dt>
-                <dd className="text-sm font-mono text-text-0">{project.project_id}</dd>
-              </div>
-              <div>
                 <dt className="text-sm text-text-3 mb-1">Created</dt>
                 <dd className="text-sm text-text-0">{formatDateTime(project.created_at)}</dd>
-              </div>
-              <div>
-                <dt className="text-sm text-text-3 mb-1">Last Updated</dt>
-                <dd className="text-sm text-text-0">{formatDateTime(project.updated_at)}</dd>
-              </div>
-              <div>
-                <dt className="text-sm text-text-3 mb-1">Total Scans</dt>
-                <dd className="text-sm text-text-0">{scans.length}</dd>
               </div>
             </dl>
           </CardBody>

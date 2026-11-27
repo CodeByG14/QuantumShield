@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { api } from '@/lib/api-client'
 import { getErrorMessage } from '@/lib/api-errors'
-import type { FindingsOut } from '@/types/api'
+import type { FindingFilterOptions, FindingsOut } from '@/types/api'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Button } from '@/components/ui/Button'
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
@@ -10,7 +10,6 @@ import { Loading } from '@/components/ui/Loading'
 import { ErrorMessage } from '@/components/ui/ErrorMessage'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Badge } from '@/components/ui/Badge'
-import { Input } from '@/components/ui/Input'
 
 interface FindingsFilters {
   algorithm?: string
@@ -28,6 +27,13 @@ export function FindingsPage() {
   const [currentPage, setCurrentPage] = useState(1)
   const [filters, setFilters] = useState<FindingsFilters>({})
   const [showFilters, setShowFilters] = useState(false)
+  const [filterOptions, setFilterOptions] = useState<FindingFilterOptions>({
+    algorithms: [],
+    roles: [],
+    statuses: [],
+    risk_levels: [],
+  })
+  const [filterOptionsError, setFilterOptionsError] = useState<string | null>(null)
 
   const itemsPerPage = 20
 
@@ -40,6 +46,14 @@ export function FindingsPage() {
 
     loadFindings()
   }, [assessmentId, currentPage, filters])
+
+  useEffect(() => {
+    if (!assessmentId) return
+
+    api.getFindingFilterOptions(assessmentId)
+      .then(setFilterOptions)
+      .catch((err) => setFilterOptionsError(getErrorMessage(err)))
+  }, [assessmentId])
 
   async function loadFindings() {
     if (!assessmentId) return
@@ -100,7 +114,7 @@ export function FindingsPage() {
     <div>
       <PageHeader
         title="Findings"
-        description={`${findings.count} finding${findings.count !== 1 ? 's' : ''} in assessment ${assessmentId}`}
+        description={`${findings.count} finding${findings.count !== 1 ? 's' : ''} in this assessment`}
         backAction={
           <Button variant="ghost" onClick={() => navigate(-1)}>
             ← Back
@@ -137,31 +151,64 @@ export function FindingsPage() {
           </CardHeader>
           {showFilters && (
             <CardBody>
+              {filterOptionsError && (
+                <p className="mb-4 text-sm text-brand-primary" role="alert">
+                  Could not load filter choices: {filterOptionsError}
+                </p>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                <Input
-                  label="Algorithm"
-                  value={filters.algorithm || ''}
-                  onChange={(e) => handleFilterChange('algorithm', e.target.value)}
-                  placeholder="e.g., RSA, AES"
-                />
-                <Input
-                  label="Role"
-                  value={filters.role || ''}
-                  onChange={(e) => handleFilterChange('role', e.target.value)}
-                  placeholder="e.g., encryption, signing"
-                />
-                <Input
-                  label="Status"
-                  value={filters.status || ''}
-                  onChange={(e) => handleFilterChange('status', e.target.value)}
-                  placeholder="e.g., confirmed, potential"
-                />
-                <Input
-                  label="Risk Level"
-                  value={filters.risk_level || ''}
-                  onChange={(e) => handleFilterChange('risk_level', e.target.value)}
-                  placeholder="e.g., high, medium, low"
-                />
+                <label className="block text-sm font-medium text-text-0">
+                  Algorithm
+                  <select
+                    className="mt-1 w-full px-3 py-2 text-text-0 bg-dark-primary border border-dark-tertiary rounded-md focus:outline-none focus:ring-2 focus:ring-brand-accent"
+                    value={filters.algorithm || ''}
+                    onChange={(e) => handleFilterChange('algorithm', e.target.value)}
+                  >
+                    <option value="">All algorithms</option>
+                    {filterOptions.algorithms.map((algorithm) => (
+                      <option key={algorithm} value={algorithm}>{algorithm}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium text-text-0">
+                  Role
+                  <select
+                    className="mt-1 w-full px-3 py-2 text-text-0 bg-dark-primary border border-dark-tertiary rounded-md focus:outline-none focus:ring-2 focus:ring-brand-accent"
+                    value={filters.role || ''}
+                    onChange={(e) => handleFilterChange('role', e.target.value)}
+                  >
+                    <option value="">All roles</option>
+                    {filterOptions.roles.map((role) => (
+                      <option key={role} value={role}>{role}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium text-text-0">
+                  Status
+                  <select
+                    className="mt-1 w-full px-3 py-2 text-text-0 bg-dark-primary border border-dark-tertiary rounded-md focus:outline-none focus:ring-2 focus:ring-brand-accent"
+                    value={filters.status || ''}
+                    onChange={(e) => handleFilterChange('status', e.target.value)}
+                  >
+                    <option value="">All statuses</option>
+                    {filterOptions.statuses.map((status) => (
+                      <option key={status} value={status}>{status}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium text-text-0">
+                  Risk Level
+                  <select
+                    className="mt-1 w-full px-3 py-2 text-text-0 bg-dark-primary border border-dark-tertiary rounded-md focus:outline-none focus:ring-2 focus:ring-brand-accent"
+                    value={filters.risk_level || ''}
+                    onChange={(e) => handleFilterChange('risk_level', e.target.value)}
+                  >
+                    <option value="">All risk levels</option>
+                    {filterOptions.risk_levels.map((riskLevel) => (
+                      <option key={riskLevel} value={riskLevel}>{riskLevel}</option>
+                    ))}
+                  </select>
+                </label>
               </div>
             </CardBody>
           )}
@@ -210,11 +257,16 @@ export function FindingsPage() {
                             variant={
                               finding.status === 'confirmed'
                                 ? 'success'
+                                : finding.status === 'unable-to-analyze'
+                                ? 'info'
                                 : 'warning'
                             }
                           >
                             {finding.status}
                           </Badge>
+                        )}
+                        {finding.confidence && (
+                          <Badge variant="default">{finding.confidence} confidence</Badge>
                         )}
                       </div>
                       {finding.description && (
@@ -244,6 +296,12 @@ export function FindingsPage() {
                     </div>
                   )}
 
+                  {finding.evidence_gap_reason && (
+                    <p className="text-sm text-text-2 mb-2">
+                      Analysis limitation: {finding.evidence_gap_reason}
+                    </p>
+                  )}
+
                   {finding.evidence && finding.evidence.length > 0 && (
                     <details className="mt-3">
                       <summary className="text-sm font-medium text-text-2 cursor-pointer hover:text-text-0">
@@ -252,7 +310,17 @@ export function FindingsPage() {
                       <div className="mt-2 pl-4 border-l-2 border-dark-tertiary space-y-1">
                         {finding.evidence.map((ev: any, i: number) => (
                           <div key={i} className="text-xs text-text-3">
-                            {typeof ev === 'string' ? ev : JSON.stringify(ev)}
+                            {typeof ev === 'string' ? ev : (
+                              <>
+                                <div className="font-mono">
+                                  {ev.file_path || 'Unknown file'}
+                                  {ev.line_start ? `:${ev.line_start}` : ''}
+                                  {ev.metadata?.source_context ? ` · ${ev.metadata.source_context}` : ''}
+                                </div>
+                                {ev.excerpt && <div className="mt-1 break-all">{ev.excerpt}</div>}
+                                {ev.metadata?.relationship && <div className="mt-1">{ev.metadata.relationship}</div>}
+                              </>
+                            )}
                           </div>
                         ))}
                       </div>

@@ -9,9 +9,9 @@
 # All recommendations require compatibility testing, application changes,
 # and verification in the target environment.
 
-version: "1.1"
-last_updated: "2026-10-25"
-policy_note: "Added migration categories, waves, timeline estimates, depends_on, strategy rules, and KB sources"
+version: "1.2"
+last_updated: "2026-10-29"
+policy_note: "Contextualized potential/test/build findings as investigation, distinguished operation roles, and added sourced effort/schedule behavior"
 
 # Standards references (verification date: 2026-10-18)
 standards:
