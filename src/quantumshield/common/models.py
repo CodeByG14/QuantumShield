@@ -50,6 +50,7 @@ class _Strict(BaseModel):
 class DetectionMethod(str, Enum):
     REGEX = "regex"
     MANIFEST = "manifest"
+    JSON = "json"
     FILE_EXTENSION = "file-extension"
     X509 = "x509"
     SBOM = "sbom"

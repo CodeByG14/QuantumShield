@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import goldLogo from '@/assets/lockup-gold.svg'
 
@@ -41,6 +41,24 @@ const navItems: NavItem[] = [
 export function Sidebar() {
   const location = useLocation()
   const [collapsed, setCollapsed] = useState(false)
+
+  useEffect(() => {
+    function handleShortcut(event: KeyboardEvent) {
+      const target = event.target
+      const isEditing = target instanceof HTMLElement && (
+        target.isContentEditable ||
+        target.closest('input, textarea, select, [contenteditable="true"]')
+      )
+
+      if (event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'b' && !isEditing) {
+        event.preventDefault()
+        setCollapsed((current) => !current)
+      }
+    }
+
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [])
 
   return (
     <aside
@@ -124,9 +142,10 @@ export function Sidebar() {
             type="button"
             onClick={() => setCollapsed((current) => !current)}
             className="flex h-8 w-8 items-center justify-center rounded-md text-text-2 transition-colors hover:bg-dark-tertiary hover:text-text-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent"
-            aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+            aria-label={`${collapsed ? 'Expand' : 'Collapse'} navigation (Ctrl+B)`}
             aria-expanded={!collapsed}
-            title={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+            aria-keyshortcuts="Control+B"
+            title={`${collapsed ? 'Expand' : 'Collapse'} navigation (Ctrl+B)`}
           >
             <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path

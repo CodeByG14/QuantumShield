@@ -132,17 +132,16 @@ def test_js_ts_and_package_json_are_analyzed_and_coverage_is_by_language(tmp_pat
 
     result = run_scan(tmp_path)
 
-    assert result.coverage.file_coverage_percent == 80.0
+    assert result.coverage.file_coverage_percent == 100.0
     assert result.coverage.language_counts["javascript"]["analyzed"] == 1
     assert result.coverage.language_counts["typescript"]["analyzed"] == 2
     assert result.coverage.unsupported_extensions == {}
-    assert result.coverage.files_in_scope == 4
+    assert result.coverage.files_in_scope == 5
     assert result.coverage.in_scope_coverage_percent == 100.0
     assert result.coverage.scope_category_counts["source:javascript"] == 1
     assert result.coverage.scope_category_counts["source:typescript"] == 2
-    assert result.coverage.excluded_by_category == {
-        "unrelated:unrecognized-format": 1,
-    }
+    assert result.coverage.scope_category_counts["json:structured-data"] == 1
+    assert result.coverage.excluded_by_category == {}
     assert {finding.algorithm for finding in result.findings} >= {
         "SHA-256",
         "random-generation",

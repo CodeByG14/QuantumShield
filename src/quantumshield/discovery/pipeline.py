@@ -5,6 +5,7 @@ run the applicable stages, and return findings plus an honest coverage report.
 Stages (chosen by file name / extension):
   source    Python, Java, JavaScript, and TypeScript source extensions
   manifest  requirements*.txt, pyproject.toml, package.json
+  json      cryptographic settings in JSON documents
   x509      .pem .crt .cer .der .key
 Extension-only detection (.p12 .pfx .jks) yields a finding but is recorded as
 unsupported-in-scope in coverage, since the contents are never examined.
@@ -26,6 +27,7 @@ from quantumshield.common.models import (
 )
 from quantumshield.discovery.artifact_scanner import detect_artifact
 from quantumshield.discovery.manifest_scanner import scan_manifest
+from quantumshield.discovery.json_scanner import scan_json
 from quantumshield.discovery.rules import CompiledRule, load_rules
 from quantumshield.discovery.scanner import LANGUAGE_BY_SUFFIX, scan_source
 from quantumshield.discovery.stage import StageOutput
@@ -73,6 +75,8 @@ def _stages_for(name: str) -> list[str]:
         return ["source"]
     if lower in SUPPORTED_MANIFESTS or (lower.startswith("requirements") and lower.endswith(".txt")):
         return ["manifest"]
+    if suffix == ".json" and lower not in UNSUPPORTED_MANIFESTS:
+        return ["json"]
     if suffix in X509_SUFFIXES:
         return ["x509"]
     if is_config_candidate(name):
@@ -92,6 +96,8 @@ def _classify_file(name: str, rel_path: str = "") -> tuple[FileScope, str, list[
     if "manifest" in stages:
         language = "javascript" if lower == "package.json" else "python"
         return FileScope.IN_SCOPE, f"manifest:{language}", stages
+    if "json" in stages:
+        return FileScope.IN_SCOPE, "json:structured-data", stages
     if "x509" in stages:
         return FileScope.IN_SCOPE, "artifact:certificate-or-key", stages
     if "config" in stages:
@@ -137,6 +143,8 @@ def _run_stage(stage: str, data: bytes, rel: str, name: str, rules: list[Compile
         return scan_source(text, rel, LANGUAGE_BY_SUFFIX[PurePosixPath(name.lower()).suffix], rules)
     if stage == "config":
         return scan_config(text, rel)
+    if stage == "json":
+        return scan_json(text, rel)
     return scan_manifest(text, rel, name.lower())
 
 

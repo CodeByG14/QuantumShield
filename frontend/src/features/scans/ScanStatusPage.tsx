@@ -229,6 +229,10 @@ export function ScanStatusPage() {
 
   const isTerminal = ['completed', 'failed', 'cancelled'].includes(scan.status)
   const showAssessmentLink = scan.status === 'completed' && scan.assessment_id
+  const pollProgressPercent = Math.min(
+    Math.floor((pollCountRef.current / MAX_POLL_ATTEMPTS) * 100),
+    100
+  )
   const assessmentSummary = scan.assessment_summary as ScanAssessmentSummary | null
   const summaryBreakdowns: Array<{ title: string; values?: Record<string, number> }> = assessmentSummary
     ? [
@@ -365,7 +369,7 @@ export function ScanStatusPage() {
                   </p>
                   <p className="text-sm text-text-3 mt-1">
                     {polling
-                      ? `Checking status... (${pollCountRef.current}/${MAX_POLL_ATTEMPTS})`
+                      ? `Checking status... (${pollProgressPercent}% of wait limit)`
                       : 'Stopped polling'}
                   </p>
                 </div>
