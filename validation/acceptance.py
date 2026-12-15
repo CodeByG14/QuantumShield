@@ -25,7 +25,7 @@ from validation.metrics import evaluate_findings, extract_actual_findings, inspe
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_SPEC = Path(__file__).resolve().with_name("acceptance_expected.yaml")
 _DEFAULT_OUTPUT = _REPO_ROOT / "validation" / "out" / "acceptance_e2e"
-_SOURCE_LINK = "https://csrc.nist.gov/pubs/ir/8547/ipd"
+_SOURCE_LINK = "https://csrc.nist.gov/pubs/ir/8547/final"
 
 
 def _read_object(path: Path) -> dict[str, Any]:

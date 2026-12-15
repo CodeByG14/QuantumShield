@@ -21,11 +21,7 @@ import type {
 } from '@/types/api'
 import { APIError, NetworkError, parseErrorResponse } from '@/lib/api-errors'
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
-
-if (!API_BASE_URL) {
-  throw new Error('VITE_API_BASE_URL must be configured for the frontend build.')
-}
+const API_BASE_URL = '/api'
 
 /**
  * Base fetch wrapper with error handling and session credentials

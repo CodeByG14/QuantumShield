@@ -250,6 +250,10 @@ def test_missing_inputs_are_reported_not_assumed():
     assert ctx.missing_inputs() == ["confidentiality_years", "system_criticality"]
     with pytest.raises(ValidationError):
         ProjectContext(data_sensitivity=9)
+    with pytest.raises(ValidationError):
+        ProjectContext(confidentiality_years=float("inf"))
+    with pytest.raises(ValidationError):
+        ProjectContext(migration_years=float("nan"))
 
 
 # ---- Risk and assessment ----------------------------------------------------

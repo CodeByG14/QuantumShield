@@ -16,6 +16,7 @@ from enum import Enum
 from typing import Literal
 from pathlib import PurePosixPath
 import fnmatch
+import math
 import re
 import warnings
 
@@ -49,8 +50,10 @@ class _Strict(BaseModel):
 
 class DetectionMethod(str, Enum):
     REGEX = "regex"
+    AST = "ast"
     MANIFEST = "manifest"
     JSON = "json"
+    XML = "xml"
     FILE_EXTENSION = "file-extension"
     X509 = "x509"
     SBOM = "sbom"
@@ -581,10 +584,10 @@ class AssetContext(_Strict):
     """
     asset_id: str  # finding_id, file path, component name, or other asset identifier
     data_sensitivity: int | None = Field(default=None, ge=0, le=5)
-    confidentiality_years: float | None = Field(default=None, ge=0)
+    confidentiality_years: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     exposure: int | None = Field(default=None, ge=0, le=5)
     system_criticality: int | None = Field(default=None, ge=0, le=5)
-    migration_years: float | None = Field(default=None, ge=0)
+    migration_years: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     threat_horizon_year: int | None = Field(default=None, ge=2000, le=2100)
     # Optional compliance context; CNSA rules only apply when scope is affirmatively confirmed.
     system_category: Literal["web", "networking", "os", "firmware-signing", "other"] | None = None
@@ -594,17 +597,24 @@ class AssetContext(_Strict):
 class ProjectContext(_Strict):
     project_name: str = "unnamed-project"
     data_sensitivity: int | None = Field(default=None, ge=0, le=5)
-    confidentiality_years: float | None = Field(default=None, ge=0)
+    confidentiality_years: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     exposure: int | None = Field(default=None, ge=0, le=5)
     system_criticality: int | None = Field(default=None, ge=0, le=5)
     # Mosca inputs; the policy supplies documented defaults when these are unset.
-    migration_years: float | None = Field(default=None, ge=0)
+    migration_years: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     threat_horizon_year: int | None = Field(default=None, ge=2000, le=2100)
     # Optional compliance context; CNSA rules only apply when scope is affirmatively confirmed.
     system_category: Literal["web", "networking", "os", "firmware-signing", "other"] | None = None
     cnsa_scope_confirmed: bool | None = None
     # Asset-level context overrides with explicit precedence
     asset_contexts: list[AssetContext] = Field(default_factory=list)
+
+    @field_validator("confidentiality_years", "migration_years", mode="after")
+    @classmethod
+    def _check_finite_years(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("duration years must be a finite number")
+        return value
 
     def missing_inputs(self) -> list[str]:
         return [name for name in _CONTEXT_REQUIRED if getattr(self, name) is None]

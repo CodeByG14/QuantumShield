@@ -179,10 +179,13 @@ def test_scope_routes_known_manifests_and_configs_and_marks_other_manifests_unsu
     (tmp_path / "requirements.txt").write_text("cryptography>=41\n")
     (tmp_path / "pyproject.toml").write_text('[project]\ndependencies = ["cryptography>=41"]\n')
     (tmp_path / "package.json").write_text('{"dependencies":{"jose":"^5.0.0"}}\n')
-    (tmp_path / "package-lock.json").write_text("{}\n")
     (tmp_path / "pom.xml").write_text("<project />\n")
+    (tmp_path / "package-lock.json").write_text("{}\n")
+    (tmp_path / "build.gradle").write_text("plugins {}\n")
+    (tmp_path / "pipfile").write_text("[packages]\n")
     (tmp_path / "nginx.conf").write_text("ssl_protocols TLSv1.3;\n")
     (tmp_path / "app.conf").write_text("ssl_ciphers HIGH;\n")
+    (tmp_path / "security.xml").write_text("<security><cipher>AES-256-GCM</cipher></security>\n")
     (tmp_path / "gradle" / "dependency-locks").mkdir(parents=True)
     (tmp_path / "gradle" / "dependency-locks" / "runtime.lockfile").write_text("")
 
@@ -192,17 +195,22 @@ def test_scope_routes_known_manifests_and_configs_and_marks_other_manifests_unsu
     assert records["requirements.txt"].scope_category == "manifest:python"
     assert records["pyproject.toml"].scope_category == "manifest:python"
     assert records["package.json"].scope_category == "manifest:javascript"
+    assert records["pom.xml"].scope_category == "manifest:java"
+    assert records["pom.xml"].outcome == FileOutcome.ANALYZED
+    assert records["security.xml"].scope_category == "xml:structured-data"
+    assert records["security.xml"].stages["xml"].value == "success"
     assert records["nginx.conf"].stages["config"].value == "success"
     assert records["app.conf"].stages["config"].value == "success"
-    for name in (
-        "package-lock.json",
-        "pom.xml",
-        "gradle/dependency-locks/runtime.lockfile",
-    ):
+    for name in ("build.gradle", "pipfile"):
         assert records[name].scope.value == "unsupported-in-scope"
         assert records[name].outcome == FileOutcome.UNSUPPORTED
-    assert result.coverage.files_unsupported_in_scope == 3
-    assert result.coverage.in_scope_coverage_percent == 62.5
+    for name in ("package-lock.json", "gradle/dependency-locks/runtime.lockfile"):
+        assert records[name].scope.value == "excluded"
+        assert records[name].scope_category == "excluded:lockfile"
+        assert records[name].outcome == FileOutcome.EXCLUDED
+    assert result.coverage.files_unsupported_in_scope == 2
+    assert result.coverage.files_excluded == 2
+    assert result.coverage.in_scope_coverage_percent == 77.8
 
 
 def test_generated_output_is_excluded_but_nested_first_party_build_source_is_scanned(tmp_path):

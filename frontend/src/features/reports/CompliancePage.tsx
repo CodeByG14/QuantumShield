@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { api } from '@/lib/api-client'
 import { getErrorMessage } from '@/lib/api-errors'
@@ -45,6 +45,7 @@ interface ComplianceResult {
 }
 
 interface ComplianceReportData {
+  headline?: string
   results?: ComplianceResult[]
   warnings?: string[]
   ruleset_version?: string
@@ -56,6 +57,7 @@ const complianceStatuses = [
   { value: 'deprecated-soon', label: 'Transition warning', variant: 'warning' as const },
   { value: 'past-deadline', label: 'Past transition deadline', variant: 'error' as const },
   { value: 'not assessed', label: 'Not assessed', variant: 'info' as const },
+  { value: 'not applicable', label: 'Not applicable', variant: 'default' as const },
 ]
 
 function formatRole(role?: string) {
@@ -66,6 +68,52 @@ function formatScope(value: boolean | null | undefined) {
   if (value === true) return 'Confirmed'
   if (value === false) return 'Not applicable'
   return 'Not confirmed'
+}
+
+const COLLAPSED_ID_LIMIT = 5
+
+function FindingIdList({ ids }: { ids: string[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
+  const shown = expanded ? ids : ids.slice(0, COLLAPSED_ID_LIMIT)
+  const hidden = ids.length - COLLAPSED_ID_LIMIT
+
+  return (
+    <div className="mt-2" ref={listRef}>
+      <p className="text-xs text-text-3">
+        Same result for <span className="font-semibold text-text-1">{ids.length}</span> finding{ids.length !== 1 ? 's' : ''}
+      </p>
+      <div className="mt-1 flex flex-wrap gap-1">
+        {shown.map((id) => (
+          <span
+            key={id}
+            className="inline-block rounded bg-dark-tertiary px-1.5 py-0.5 font-mono text-xs text-text-2"
+          >
+            {id}
+          </span>
+        ))}
+        {!expanded && hidden > 0 && (
+          <button
+            onClick={() => setExpanded(true)}
+            className="inline-flex items-center rounded bg-dark-tertiary px-1.5 py-0.5 text-xs text-text-3 hover:text-text-1 transition-colors"
+          >
+            +{hidden} more
+          </button>
+        )}
+        {expanded && ids.length > COLLAPSED_ID_LIMIT && (
+          <button
+            onClick={() => {
+              setExpanded(false)
+              listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+            }}
+            className="inline-flex items-center rounded bg-dark-tertiary px-1.5 py-0.5 text-xs text-text-3 hover:text-text-1 transition-colors"
+          >
+            Show less
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export function CompliancePage() {
@@ -115,7 +163,17 @@ export function CompliancePage() {
 
   const reportData = report.report as ComplianceReportData
   const results = Array.isArray(reportData.results) ? reportData.results : []
-  const resultsByFramework = Array.from(new Set(results.map((result) => result.framework || 'Other')))
+  const groupedResults = new Map<string, ComplianceResult[]>()
+  for (const result of results) {
+    const key = JSON.stringify([
+      result.algorithm?.toLocaleLowerCase() || 'unknown',
+      result.role?.toLocaleLowerCase() || 'unknown',
+      result.variant?.toLocaleLowerCase() || null,
+      result.curve?.toLocaleLowerCase() || null,
+      result.key_size == null ? null : String(result.key_size),
+    ])
+    groupedResults.set(key, [...(groupedResults.get(key) || []), result])
+  }
   const statusCounts = report.summary.by_status as Record<string, number> | undefined
 
   return (
@@ -188,15 +246,22 @@ export function CompliancePage() {
               Findings are assessed against each framework separately. “No transition warning” does not certify overall compliance.
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {reportData.headline && (
+            <p className="mb-3 rounded-lg border border-dark-tertiary bg-dark-primary p-4 text-text-0">
+              {reportData.headline}
+            </p>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
             {complianceStatuses.map((status) => (
               <Card key={status.value}>
-                <CardBody>
-                  <p className="text-sm text-text-3">{status.label}</p>
-                  <p className="mt-2 text-2xl font-semibold text-text-0">
+                <CardBody className="flex flex-col">
+                  <p className="text-xs text-text-3 uppercase tracking-wide min-h-[2.5rem] leading-tight">
+                    {status.label}
+                  </p>
+                  <p className="mt-2 text-3xl font-bold tabular-nums text-text-0">
                     {statusCounts?.[status.value] ?? 0}
                   </p>
-                  <Badge variant={status.variant} className="mt-2">{status.value}</Badge>
+                  <Badge variant={status.variant} className="mt-2 self-start">{status.value}</Badge>
                 </CardBody>
               </Card>
             ))}
@@ -211,10 +276,10 @@ export function CompliancePage() {
         <section className="space-y-4" aria-labelledby="compliance-results-heading">
           <div>
             <h2 id="compliance-results-heading" className="text-lg font-semibold text-text-0">
-              Framework Results
+              Results by Algorithm
             </h2>
             <p className="mt-1 text-sm text-text-3">
-              Review the matched rule, transition dates, migration estimate, and evidence for each finding.
+              Matching findings are grouped by algorithm and parameters; evidence locations and framework-specific results remain available.
             </p>
           </div>
           {results.length === 0 ? (
@@ -223,46 +288,77 @@ export function CompliancePage() {
                 <p className="text-sm text-text-2">No findings were available for compliance assessment.</p>
               </CardBody>
             </Card>
-          ) : resultsByFramework.map((framework) => {
-            const frameworkResults = results.filter((result) => (result.framework || 'Other') === framework)
+          ) : Array.from(groupedResults.entries()).map(([groupKey, findingResults]) => {
+            const primary = findingResults[0]
+            const findingIds = Array.from(new Set(
+              findingResults.map((result) => result.finding_id).filter((id): id is string => Boolean(id)),
+            ))
+            const algorithmDetails = [
+              primary.variant,
+              primary.curve,
+              primary.key_size != null ? `Key size ${primary.key_size}` : null,
+            ].filter(Boolean)
+            const files = Array.from(new Set(findingResults.flatMap((result) => result.files || [])))
+            const sources = Array.from(new Map(
+              findingResults
+                .flatMap((result) => result.sources || [])
+                .map((source) => [source.id || source.url || source.title || 'source', source]),
+            ).values())
+            const frameworkGroups = new Map<string, ComplianceResult[]>()
+            for (const result of findingResults) {
+              const resultKey = JSON.stringify([
+                result.framework,
+                result.status,
+                result.rule_id,
+                result.deadline_year,
+                result.deadline_effective_date,
+                result.deprecated_effective_date,
+                result.warning_start_date,
+                result.security_strength_bits,
+                result.plan_completion_date,
+                result.plan_finishes_before_deadline,
+                result.plan_comparison_note,
+                result.system_category,
+                result.cnsa_scope_confirmed,
+                result.status_note,
+                result.reason,
+              ])
+              frameworkGroups.set(resultKey, [...(frameworkGroups.get(resultKey) || []), result])
+            }
             return (
-              <Card key={framework}>
+              <Card key={groupKey}>
                 <CardHeader>
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="font-semibold text-text-0">{framework}</h3>
-                    <span className="text-sm text-text-3">{frameworkResults.length} results</span>
-                  </div>
+                  <h3 className="mt-1 font-semibold text-text-0">{primary.algorithm || 'Unknown algorithm'}</h3>
+                  <p className="mt-1 text-sm capitalize text-text-2">
+                    {formatRole(primary.role)}
+                    {algorithmDetails.length > 0 ? ` · ${algorithmDetails.join(' · ')}` : ''}
+                    {` · ${findingIds.length} finding${findingIds.length === 1 ? '' : 's'}`}
+                  </p>
                 </CardHeader>
                 <CardBody className="space-y-4">
-                  {frameworkResults.map((result, index) => {
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {Array.from(frameworkGroups.entries()).map(([resultKey, duplicateResults]) => {
+                    const result = duplicateResults[0]
                     const status = result.status || 'unknown'
                     const statusPresentation = complianceStatuses.find((item) => item.value === status)
-                    const algorithmDetails = [
-                      result.variant,
-                      result.curve,
-                      result.key_size != null ? `Key size ${result.key_size}` : null,
-                    ].filter(Boolean)
+                    const framework = result.framework || 'Other'
 
                     return (
                       <article
-                        key={`${result.finding_id || 'finding'}-${framework}-${index}`}
+                        key={resultKey}
                         className="rounded-lg border border-dark-tertiary bg-dark-primary p-4"
                       >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="flex items-start justify-between gap-3">
                           <div>
-                            <p className="text-xs text-text-3">Cryptographic finding</p>
-                            <h4 className="mt-1 font-semibold text-text-0">
-                              {result.algorithm || 'Unknown algorithm'}
-                            </h4>
-                            <p className="mt-1 text-sm capitalize text-text-2">
-                              {formatRole(result.role)}
-                              {algorithmDetails.length > 0 ? ` · ${algorithmDetails.join(' · ')}` : ''}
-                            </p>
+                            <h4 className="font-semibold text-text-1">{framework}</h4>
                           </div>
                           <Badge variant={statusPresentation?.variant ?? 'default'}>
                             {statusPresentation?.label ?? status}
                           </Badge>
                         </div>
+                        {duplicateResults.length > 1 && (
+                          <FindingIdList ids={Array.from(new Set(duplicateResults.map((item) => item.finding_id).filter((id): id is string => Boolean(id))))} />
+                        )}
 
                         <dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 text-sm">
                           {result.rule_id && (
@@ -331,48 +427,48 @@ export function CompliancePage() {
                           </div>
                         )}
 
-                        {result.files && result.files.length > 0 && (
-                          <div className="mt-4">
-                            <p className="text-xs font-medium text-text-3">Evidence locations</p>
-                            <ul className="mt-1 space-y-1">
-                              {result.files.map((file) => (
-                                <li key={file} className="break-all font-mono text-xs text-text-2">{file}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        {result.sources && result.sources.length > 0 && (
-                          <div className="mt-4">
-                            <p className="text-xs font-medium text-text-3">Sources</p>
-                            <ul className="mt-1 space-y-1">
-                              {result.sources.map((source) => (
-                                <li key={source.id || source.url} className="text-sm">
-                                  {source.url ? (
-                                    <a
-                                      href={source.url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="text-brand-accent hover:underline"
-                                    >
-                                      {source.title || source.id || source.url}
-                                    </a>
-                                  ) : (
-                                    <span className="text-text-1">{source.title || source.id || 'Reference'}</span>
-                                  )}
-                                  {source.publication_status && (
-                                    <span className="ml-2 text-xs text-text-3">
-                                      {source.publication_status}
-                                    </span>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
                       </article>
                     )
                   })}
+                  </div>
+                  {files.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium text-text-3">Evidence locations</p>
+                      <ul className="mt-1 space-y-1">
+                        {files.map((file) => (
+                          <li key={file} className="break-all font-mono text-xs text-text-2">{file}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {sources.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium text-text-3">Sources</p>
+                      <ul className="mt-1 space-y-1">
+                        {sources.map((source) => (
+                          <li key={source.id || source.url} className="text-sm">
+                            {source.url ? (
+                              <a
+                                href={source.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-brand-accent hover:underline"
+                              >
+                                {source.title || source.id || source.url}
+                              </a>
+                            ) : (
+                              <span className="text-text-1">{source.title || source.id || 'Reference'}</span>
+                            )}
+                            {source.publication_status && (
+                              <span className="ml-2 text-xs text-text-3">
+                                {source.publication_status}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </CardBody>
               </Card>
             )

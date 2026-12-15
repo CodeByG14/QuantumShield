@@ -285,7 +285,7 @@ def create_app(*, pool_factory=None) -> FastAPI:
             raise HTTPException(status_code=422, detail="project_name must not exceed 255 characters.")
 
         context_data: dict[str, Any] | None = None
-        if context_json is not None:
+        if context_json is not None and context_json.strip():
             try:
                 decoded = json.loads(context_json)
                 if not isinstance(decoded, dict):
@@ -668,13 +668,46 @@ def create_app(*, pool_factory=None) -> FastAPI:
         row = load_assessment_for_session(pool, body.assessment_id, session["session_id"])
         if row is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
+        plan_id = body.migration_plan_id
+        plan_json = None
+        if plan_id:
+            with pool.connection() as conn:
+                plan_row = conn.execute(
+                    """SELECT mp.migration_plan_id, mp.plan_json FROM migration_plans mp
+                       JOIN assessments a ON a.assessment_id = mp.assessment_id
+                       JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
+                       JOIN projects p ON p.project_id = sr.project_id
+                       WHERE mp.migration_plan_id = %s AND mp.assessment_id = %s
+                         AND p.session_id = %s AND p.archived = FALSE""",
+                    (plan_id, body.assessment_id, session["session_id"]),
+                ).fetchone()
+            if plan_row is None:
+                raise HTTPException(status_code=422, detail="Migration plan must belong to the selected assessment and local session.")
+            plan_id = plan_row["migration_plan_id"]
+            plan_json = plan_row["plan_json"]
+        else:
+            with pool.connection() as conn:
+                plan_row = conn.execute(
+                    """SELECT mp.migration_plan_id, mp.plan_json FROM migration_plans mp
+                       JOIN assessments a ON a.assessment_id = mp.assessment_id
+                       JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
+                       JOIN projects p ON p.project_id = sr.project_id
+                       WHERE mp.assessment_id = %s AND p.session_id = %s
+                         AND p.archived = FALSE
+                       ORDER BY mp.generated_at DESC LIMIT 1""",
+                    (body.assessment_id, session["session_id"]),
+                ).fetchone()
+            if plan_row is not None:
+                plan_id = plan_row["migration_plan_id"]
+                plan_json = plan_row["plan_json"]
         with pool.connection() as conn:
             existing = conn.execute(
                 """SELECT report_id, assessment_id, migration_plan_id, as_of,
                           report_json, summary_json, generated_at
-                   FROM compliance_reports WHERE assessment_id = %s
+                   FROM compliance_reports
+                   WHERE assessment_id = %s AND migration_plan_id IS NOT DISTINCT FROM %s
                    ORDER BY generated_at DESC LIMIT 1""",
-                (body.assessment_id,),
+                (body.assessment_id, plan_id),
             ).fetchone()
         if existing is not None:
             return {
@@ -687,21 +720,6 @@ def create_app(*, pool_factory=None) -> FastAPI:
                 "generated_at": existing["generated_at"],
             }
         assessment = AssessmentResult.model_validate(row["assessment_json"])
-        plan_json = None
-        if body.migration_plan_id:
-            with pool.connection() as conn:
-                plan_row = conn.execute(
-                    """SELECT mp.plan_json FROM migration_plans mp
-                       JOIN assessments a ON a.assessment_id = mp.assessment_id
-                       JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
-                       JOIN projects p ON p.project_id = sr.project_id
-                       WHERE mp.migration_plan_id = %s AND mp.assessment_id = %s
-                         AND p.session_id = %s AND p.archived = FALSE""",
-                    (body.migration_plan_id, body.assessment_id, session["session_id"]),
-                ).fetchone()
-            if plan_row is None:
-                raise HTTPException(status_code=422, detail="Migration plan must belong to the selected assessment and local session.")
-            plan_json = plan_row["plan_json"]
         from quantumshield import engine
         as_of = body.as_of or datetime.now(timezone.utc).date()
         try:
@@ -720,12 +738,12 @@ def create_app(*, pool_factory=None) -> FastAPI:
                            report_id, assessment_id, migration_plan_id, as_of, report_json, summary_json
                        ) VALUES (%s, %s, %s, %s, %s, %s)
                        RETURNING generated_at""",
-                    (report_id, body.assessment_id, body.migration_plan_id, as_of, Jsonb(report), Jsonb(summary)),
+                    (report_id, body.assessment_id, plan_id, as_of, Jsonb(report), Jsonb(summary)),
                 ).fetchone()
         except Exception as exc:
             logger.exception("Could not persist compliance report")
             raise HTTPException(status_code=503, detail="Could not save compliance report.") from exc
-        return {"report_id": report_id, "assessment_id": body.assessment_id, "migration_plan_id": body.migration_plan_id, "as_of": as_of, "report": report, "summary": summary, "generated_at": saved["generated_at"]}
+        return {"report_id": report_id, "assessment_id": body.assessment_id, "migration_plan_id": plan_id, "as_of": as_of, "report": report, "summary": summary, "generated_at": saved["generated_at"]}
 
     @app.get("/compliance/{report_id}", response_model=ComplianceOut, tags=["compliance"])
     def get_compliance_report(

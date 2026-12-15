@@ -271,6 +271,23 @@ def generate_migration_recommendation(
         return None
 
     rec.finding_id = finding.finding_id
+    if source_context == "test":
+        rec.target_algorithm = None
+        rec.target_standard = None
+        rec.action_type = "no-action-needed"
+        rec.category = "INFORMATIONAL"
+        rec.effort_band = None
+        rec.wave = None
+        rec.timeline_months = None
+        rec.depends_on = []
+        rec.strategy_rule = None
+        rec.kb_sources = []
+        rec.rationale = (
+            "Informational finding from test code; it is not treated as production "
+            "migration work."
+        )
+        return rec
+
     if requires_investigation:
         rec.confidence = "low"
         rec.target_algorithm = None

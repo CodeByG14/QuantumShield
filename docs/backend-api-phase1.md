@@ -22,7 +22,7 @@ QUANTUMSHIELD_CORS_ORIGINS=http://localhost:5173
 QUANTUMSHIELD_COOKIE_SECURE=false
 ```
 
-`POSTGRES_HOST` defaults to `127.0.0.1`. An optional `DATABASE_URL` can override the individual settings. Do not commit `.env`. CORS only allows the explicitly listed origins; wildcard origins are rejected. Use the same hostname in the browser for frontend and API (both `127.0.0.1`, or both `localhost`) so the strict same-site session cookie is sent as intended. Browser `fetch` calls to the API must use `credentials: "include"`.
+`POSTGRES_HOST` defaults to `127.0.0.1`. An optional `DATABASE_URL` can override the individual settings. Do not commit `.env`. CORS only allows the explicitly listed origins; wildcard origins are rejected. The Vite frontend proxies `/api` requests to the backend by default, keeping browser requests same-origin and avoiding a separate CORS entry. For direct cross-origin API calls, list the exact frontend origin in `QUANTUMSHIELD_CORS_ORIGINS` and use `credentials: "include"`.
 
 ## Install files
 
@@ -38,6 +38,14 @@ uv run uvicorn quantumshield.api.app:app --host 127.0.0.1 --port 8000 --env-file
 ```
 
 Open the interactive API reference at `http://127.0.0.1:8000/docs`. The server command binds to loopback intentionally. Do not expose this initial session model to a LAN or the public internet.
+
+For testing the frontend from another device on the same trusted network, run
+`npm run dev` from `frontend/` and open `http://<machine-LAN-IP>:5173` on that device.
+Vite listens on network interfaces and proxies `/api` to `QUANTUMSHIELD_API_URL`
+(default `http://127.0.0.1:8000`); the backend can remain bound to loopback. This grants
+other devices that can reach the frontend access to the same anonymous workspace, so use
+only on a trusted LAN and do not expose the frontend publicly. Static production hosting
+must reverse-proxy `/api` to the backend as well.
 
 Run the focused backend tests with:
 

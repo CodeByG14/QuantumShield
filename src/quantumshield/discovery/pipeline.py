@@ -4,8 +4,9 @@ run the applicable stages, and return findings plus an honest coverage report.
 
 Stages (chosen by file name / extension):
   source    Python, Java, JavaScript, and TypeScript source extensions
-  manifest  requirements*.txt, pyproject.toml, package.json
+  manifest  requirements*.txt, pyproject.toml, package.json, pom.xml
   json      cryptographic settings in JSON documents
+  xml       cryptographic settings in XML documents
   x509      .pem .crt .cer .der .key
 Extension-only detection (.p12 .pfx .jks) yields a finding but is recorded as
 unsupported-in-scope in coverage, since the contents are never examined.
@@ -33,6 +34,7 @@ from quantumshield.discovery.scanner import LANGUAGE_BY_SUFFIX, scan_source
 from quantumshield.discovery.stage import StageOutput
 from quantumshield.discovery.tls_scanner import scan_tls_endpoints, TLSEndpointResult
 from quantumshield.discovery.x509_scanner import scan_x509
+from quantumshield.discovery.xml_scanner import scan_xml
 from quantumshield.discovery.config_scanner import is_config_candidate, scan_config
 from quantumshield.discovery.rootfs_scanner import scan_rootfs
 
@@ -45,20 +47,21 @@ SKIP_DIRS = {
 }
 X509_SUFFIXES = {".pem", ".crt", ".cer", ".der", ".key"}
 ROOT_OUTPUT_DIRS = {"dist", "build", "target", "coverage"}
-SUPPORTED_MANIFESTS = {"pyproject.toml", "package.json"}
-UNSUPPORTED_MANIFESTS = {
-    "pipfile",
+SUPPORTED_MANIFESTS = {"pyproject.toml", "package.json", "pom.xml"}
+EXCLUDED_LOCKFILES = {
     "pipfile.lock",
     "poetry.lock",
     "uv.lock",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
     "gradle.lockfile",
     "package-lock.json",
     "npm-shrinkwrap.json",
     "yarn.lock",
     "pnpm-lock.yaml",
+}
+UNSUPPORTED_MANIFESTS = {
+    "pipfile",
+    "build.gradle",
+    "build.gradle.kts",
 }
 UNRELATED_ASSET_SUFFIXES = {
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".bmp", ".tif", ".tiff",
@@ -75,8 +78,10 @@ def _stages_for(name: str) -> list[str]:
         return ["source"]
     if lower in SUPPORTED_MANIFESTS or (lower.startswith("requirements") and lower.endswith(".txt")):
         return ["manifest"]
-    if suffix == ".json" and lower not in UNSUPPORTED_MANIFESTS:
+    if suffix == ".json" and lower not in UNSUPPORTED_MANIFESTS and lower not in EXCLUDED_LOCKFILES:
         return ["json"]
+    if suffix == ".xml" and lower not in UNSUPPORTED_MANIFESTS and lower not in EXCLUDED_LOCKFILES:
+        return ["xml"]
     if suffix in X509_SUFFIXES:
         return ["x509"]
     if is_config_candidate(name):
@@ -94,18 +99,22 @@ def _classify_file(name: str, rel_path: str = "") -> tuple[FileScope, str, list[
             language = "javascript" if language == "jsx" else "typescript"
         return FileScope.IN_SCOPE, f"source:{language}", stages
     if "manifest" in stages:
-        language = "javascript" if lower == "package.json" else "python"
+        language = "javascript" if lower == "package.json" else "java" if lower == "pom.xml" else "python"
         return FileScope.IN_SCOPE, f"manifest:{language}", stages
     if "json" in stages:
         return FileScope.IN_SCOPE, "json:structured-data", stages
+    if "xml" in stages:
+        return FileScope.IN_SCOPE, "xml:structured-data", stages
     if "x509" in stages:
         return FileScope.IN_SCOPE, "artifact:certificate-or-key", stages
     if "config" in stages:
         return FileScope.IN_SCOPE, "configuration:selected", stages
-    if lower in UNSUPPORTED_MANIFESTS or (
+    if lower in EXCLUDED_LOCKFILES or (
         lower.endswith(".lockfile")
         and any(part.lower() == "gradle" for part in PurePosixPath(rel_path).parts)
     ):
+        return FileScope.EXCLUDED, "excluded:lockfile", []
+    if lower in UNSUPPORTED_MANIFESTS:
         return FileScope.UNSUPPORTED_IN_SCOPE, "manifest:unsupported-format", []
     if suffix in {".p12", ".pfx", ".jks"}:
         return FileScope.UNSUPPORTED_IN_SCOPE, "artifact:unsupported-container", []
@@ -145,6 +154,8 @@ def _run_stage(stage: str, data: bytes, rel: str, name: str, rules: list[Compile
         return scan_config(text, rel)
     if stage == "json":
         return scan_json(text, rel)
+    if stage == "xml":
+        return scan_xml(text, rel)
     return scan_manifest(text, rel, name.lower())
 
 
@@ -238,7 +249,10 @@ def run_scan(
             elif path.stat().st_size > max_file_bytes:
                 reason = f"larger than {max_file_bytes} bytes"
             elif scope == FileScope.EXCLUDED:
-                reason = f"outside supported scanning scope ({category})"
+                if category == "excluded:lockfile":
+                    reason = "excluded by policy (lockfile)"
+                else:
+                    reason = f"outside supported scanning scope ({category})"
             else:
                 reason = None
             if reason:

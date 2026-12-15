@@ -74,7 +74,7 @@ def test_public_key_112_bit_status_boundaries(as_of, expected):
     assert row["status"] == expected
 
 
-def test_public_key_128_bit_and_higher_has_no_unsupported_early_deprecation():
+def test_public_key_128_bit_and_higher_uses_final_transition_window():
     rsa3072 = finding(key_size=3072, variant="RSA-3072")
     before = result(
         check_compliance(assessment(rsa3072), as_of="2035-12-31"), "CRYPTO-001"
@@ -83,7 +83,7 @@ def test_public_key_128_bit_and_higher_has_no_unsupported_early_deprecation():
         check_compliance(assessment(rsa3072), as_of="2036-01-01"), "CRYPTO-001"
     )
     assert before["rule_id"] == "NIST-IR8547-PUBLICKEY-128-PLUS"
-    assert before["status"] == "compliant"
+    assert before["status"] == "deprecated-soon"
     assert deadline["status"] == "past-deadline"
 
 
@@ -121,11 +121,40 @@ def test_unknown_algorithm_and_missing_strength_are_not_assessed():
     assert unknown["rule_id"] is None
     assert no_size["status"] == "not assessed"
     assert no_size["rule_id"] is None
+    assert no_size["deadline_year"] == 2035
+    assert no_size["deadline_effective_date"] == "2036-01-01"
     assert set(no_size["rule_candidate_ids"]) == {
         "NIST-IR8547-PUBLICKEY-112",
         "NIST-IR8547-PUBLICKEY-128-PLUS",
     }
-    assert no_size["sources"][0]["publication_status"] == "draft"
+    assert no_size["sources"][0]["publication_status"] == "final"
+
+
+def test_sha256_is_not_applicable_to_public_key_transition_frameworks():
+    report = check_compliance(
+        assessment(finding("SHA-256", role="hash")), as_of="2026-11-30"
+    )
+    assert result(report, "CRYPTO-001", "NIST IR 8547")["status"] == "not applicable"
+    assert result(report, "CRYPTO-001", "CNSA 2.0 / CNSSP No. 15")["status"] == "not applicable"
+    assert report["summary"]["by_status"]["not assessed"] == 0
+
+
+def test_compliance_headline_summarizes_public_key_findings_and_coverage():
+    data = assessment(finding(key_size=2048, variant="RSA-2048"))
+    data["coverage"] = {
+        "files_analyzed": 12,
+        "files_in_scope_analyzed": 10,
+        "files_in_scope_partial": 1,
+        "files_in_scope_failed": 0,
+        "files_in_scope_skipped": 0,
+        "files_unsupported_in_scope": 0,
+    }
+    report = check_compliance(data, as_of="2026-11-30")
+    assert report["summary"]["quantum_vulnerable_public_key_findings"] == 1
+    assert report["summary"]["analyzed_files"] == 10
+    assert "Potentially quantum-vulnerable public-key cryptography" in report["headline"]
+    assert "10 analyzed files" in report["headline"]
+    assert "coverage was incomplete" in report["headline"]
 
 
 def test_final_nist_pqc_standard_is_recognized():

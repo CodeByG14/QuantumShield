@@ -47,7 +47,7 @@ def test_compliance_evaluation_requires_expected_status_and_plan_date():
             "plan_finishes_before_deadline": True,
         }],
     }
-    markdown = "# QuantumShield Compliance Assessment\n\nhttps://csrc.nist.gov/pubs/ir/8547/ipd\n"
+    markdown = "# QuantumShield Compliance Assessment\n\nhttps://csrc.nist.gov/pubs/ir/8547/final\n"
     result = evaluate_compliance_report(report, markdown)
     assert result["valid"] is True
     assert result["observed_status"] == "deprecated-soon"
@@ -122,7 +122,7 @@ def test_compliance_workflow_invokes_cli_and_checks_written_reports(tmp_path: Pa
             }],
         }), encoding="utf-8")
         markdown_path.write_text(
-            "# QuantumShield Compliance Assessment\nhttps://csrc.nist.gov/pubs/ir/8547/ipd\n",
+            "# QuantumShield Compliance Assessment\nhttps://csrc.nist.gov/pubs/ir/8547/final\n",
             encoding="utf-8",
         )
         return {"command": command, "return_code": 0, "stdout": "", "stderr": ""}

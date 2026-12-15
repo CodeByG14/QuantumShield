@@ -1,18 +1,10 @@
 """
-Source-code stage: apply conservative lexical detection rules to supported files.
+Source-code stage: AST / Tree-sitter discovery with conservative regex fallback.
 
-Confidence rules (see patterns.yaml):
-  api-call, parameters resolved   -> HIGH   (finding CONFIRMED)
-  api-call, parameters unresolved -> MEDIUM (finding POTENTIAL)
-  curve-parameter configuration   -> LOW    (finding POTENTIAL unless corroborated)
-  keyword                         -> LOW    (finding POTENTIAL)
-  any match inside a comment      -> LOW comment-mention (finding POTENTIAL)
-
-Known limits (AST analysis is the real fix):
-  * Python docstrings spanning several lines are not recognised as comments.
-  * Java key size / curve set in a later statement is not linked to the generator.
-  * JavaScript/TypeScript template expressions and regular-expression literals
-    are not parsed; string and comment decoys are filtered conservatively.
+Primary analysis uses Python's ``ast`` module and Tree-sitter parsers for Java,
+JavaScript/JSX, and TypeScript/TSX with intra-file variable/constant propagation
+and key-usage role inference. Compiled rules in ``patterns.yaml`` remain for
+comment mentions, standalone keyword indicators, and syntax-error fallback.
 """
 
 import re
@@ -29,6 +21,7 @@ from quantumshield.common.models import (
     EvidenceType,
     FindingStatus,
 )
+from quantumshield.discovery.ast_scanner import scan_source_ast
 from quantumshield.discovery.curves import normalize_curve
 from quantumshield.discovery.rules import CompiledRule, Language
 from quantumshield.discovery.stage import StageOutput
@@ -219,14 +212,25 @@ class _Hit:
         return self.evidence.evidence_type == EvidenceType.API_CALL
 
 
-def _find_hits(text: str, rel_path: str, language: Language, rules: list[CompiledRule]) -> list[_Hit]:
+def _find_hits(
+    text: str,
+    rel_path: str,
+    language: Language,
+    rules: list[CompiledRule],
+    *,
+    ast_comments: list[list[tuple[int, int]]] | None = None,
+    ast_strings: list[list[tuple[int, int]]] | None = None,
+    skip_code_api_rules: bool = False,
+) -> list[_Hit]:
     lines = text.split("\n")
     starts = [0]
     for line in lines[:-1]:
         starts.append(starts[-1] + len(line) + 1)
-    spans = _comment_spans(lines, language)
+    spans = ast_comments if ast_comments is not None else _comment_spans(lines, language)
     js_strings = (
-        _javascript_spans(lines)[1]
+        ast_strings
+        if ast_strings is not None
+        else _javascript_spans(lines)[1]
         if language in (Language.JAVASCRIPT, Language.TYPESCRIPT, Language.JSX, Language.TSX)
         else None
     )
@@ -252,6 +256,12 @@ def _find_hits(text: str, rel_path: str, language: Language, rules: list[Compile
             last = bisect_right(starts, max(m.end() - 1, m.start())) - 1
             col = m.start() - starts[first]
             in_comment = any(s <= col < e for s, e in spans[first])
+            if (
+                skip_code_api_rules
+                and not in_comment
+                and rule.evidence_type in (EvidenceType.API_CALL, EvidenceType.CURVE_PARAMETER)
+            ):
+                continue
             if (
                 js_strings is not None
                 and rule.evidence_type == EvidenceType.API_CALL
@@ -323,8 +333,55 @@ def _find_hits(text: str, rel_path: str, language: Language, rules: list[Compile
 
 
 def scan_source(text: str, rel_path: str, language: Language, rules: list[CompiledRule]) -> StageOutput:
-    hits = _find_hits(text, rel_path, language, rules)
     source_context = _source_context(rel_path)
+    ast_hits, ast_comments, ast_strings, parsed_ok = scan_source_ast(
+        text, rel_path, language, source_context
+    )
+    hits: list[_Hit] = []
+    dynamic_findings: list[CryptoFinding] = []
+    for ah in ast_hits:
+        if ah.evidence.evidence_type == EvidenceType.DYNAMIC_SELECTION:
+            dynamic_findings.append(
+                CryptoFinding(
+                    algorithm="unknown",
+                    role=CryptoRole.UNDETERMINED,
+                    purpose="dynamic-algorithm-selection",
+                    status=FindingStatus.POTENTIAL,
+                    evidence=[ah.evidence],
+                    assumptions=[
+                        "Static AST analysis indicates algorithm selection may be dynamic; review data flow and allowed values."
+                    ],
+                )
+            )
+        else:
+            hits.append(
+                _Hit(
+                    rule_id=ah.rule_id,
+                    algorithm=ah.algorithm,
+                    variant=ah.variant,
+                    key_size=ah.key_size,
+                    curve=ah.curve,
+                    role=ah.role,
+                    evidence=ah.evidence,
+                    from_call_rule=ah.from_call_rule,
+                )
+            )
+
+    regex_hits = _find_hits(
+        text,
+        rel_path,
+        language,
+        rules,
+        ast_comments=ast_comments if parsed_ok else None,
+        ast_strings=ast_strings if parsed_ok else None,
+        skip_code_api_rules=parsed_ok,
+    )
+    hits.extend(regex_hits)
+    lines = text.split("\n")
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    spans = ast_comments if parsed_ok else _comment_spans(lines, language)
 
     # A keyword hit on a line an api-call rule already matched (same algorithm)
     # adds nothing, whether or not that line is a comment.
@@ -375,6 +432,8 @@ def scan_source(text: str, rel_path: str, language: Language, rules: list[Compil
             )
         )
 
+    findings.extend(dynamic_findings)
+
     # Keep embedded private-key content out of all serialized evidence. A key
     # is linked to a signature operation only when both occur in the same file;
     # this remains a co-location heuristic, not data-flow proof.
@@ -422,25 +481,26 @@ def scan_source(text: str, rel_path: str, language: Language, rules: list[Compil
                 assumptions=["The key is reported by fingerprint only; its contents are never included in the assessment."],
             ))
     # Detect algorithm selection delegated to variables/configuration rather than a
-    # hard-coded literal. These are heuristic indicators, not proof of safe agility.
+    # hard-coded literal. When AST/Tree-sitter parsed the file, only config-lookup
+    # patterns not yet covered by AST run here.
     dynamic_patterns = [
-        (r"\bgetInstance\s*\(\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\)", "dynamic-java-getinstance"),
-        (r"\bhashlib\.new\s*\(\s*([A-Za-z_][\w.]*)\s*\)", "dynamic-python-hashlib-new"),
-        (r"\b(?:os\.getenv|os\.environ\.get|environ\.get)\s*\(\s*[^)]*(?:ALGORITHM|CIPHER|HASH|CRYPTO)[^)]*\)", "dynamic-env-algorithm"),
         (r"\b(?:config|settings|configuration)\s*(?:\[\s*['\"][^'\"]*(?:algorithm|cipher|hash)[^'\"]*['\"]\s*\]|\.get\s*\(\s*['\"][^'\"]*(?:algorithm|cipher|hash)[^'\"]*['\"])", "dynamic-config-algorithm"),
     ]
-    dynamic_patterns.extend([
-        (r"process\.env\.[A-Z0-9_]*(?:ALGORITHM|CIPHER|HASH|CRYPTO)[A-Z0-9_]*\b", "dynamic-js-env-algorithm"),
-        (r"(?:crypto|subtle)\.subtle\.(?:importKey|generateKey|deriveKey|deriveBits)\s*\(\s*[A-Za-z_$][\w$]*", "dynamic-js-crypto-parameters"),
-    ])
+    if not parsed_ok:
+        dynamic_patterns.extend([
+            (r"\bgetInstance\s*\(\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\)", "dynamic-java-getinstance"),
+            (r"\bhashlib\.new\s*\(\s*([A-Za-z_][\w.]*)\s*\)", "dynamic-python-hashlib-new"),
+            (r"\b(?:os\.getenv|os\.environ\.get|environ\.get)\s*\(\s*[^)]*(?:ALGORITHM|CIPHER|HASH|CRYPTO)[^)]*\)", "dynamic-env-algorithm"),
+            (r"process\.env\.[A-Z0-9_]*(?:ALGORITHM|CIPHER|HASH|CRYPTO)[A-Z0-9_]*\b", "dynamic-js-env-algorithm"),
+            (r"(?:crypto|subtle)\.subtle\.(?:importKey|generateKey|deriveKey|deriveBits)\s*\(\s*[A-Za-z_$][\w$]*", "dynamic-js-crypto-parameters"),
+        ])
     existing_dynamic = {(e.file_path, e.line_start, e.rule_id) for f in findings for e in f.evidence}
     for pattern, rule_id in dynamic_patterns:
         for match in re.finditer(pattern, text, re.IGNORECASE):
-            if language in (Language.JAVASCRIPT, Language.TYPESCRIPT, Language.JSX, Language.TSX):
-                line_index = text.count("\n", 0, match.start())
-                col = match.start() - starts[min(line_index, len(starts) - 1)]
-                if any(start <= col < end for start, end in spans[line_index]):
-                    continue
+            line_index = text.count("\n", 0, match.start())
+            col = match.start() - starts[min(line_index, len(starts) - 1)]
+            if any(start <= col < end for start, end in spans[line_index]):
+                continue
             line = text.count("\n", 0, match.start()) + 1
             excerpt = match.group(0)
             if (rel_path, line, rule_id) in existing_dynamic:

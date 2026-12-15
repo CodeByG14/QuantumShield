@@ -181,7 +181,7 @@ export function ProjectsListPage() {
               hover
               onClick={() => navigate(`/projects/${project.project_id}`)}
             >
-              <CardBody>
+              <CardBody className="flex flex-col h-full">
                 <div className="flex items-start justify-between mb-2">
                   <h3 className="text-lg font-semibold text-text-0 flex-1">
                     {project.project_name}
@@ -200,9 +200,19 @@ export function ProjectsListPage() {
                 <p className="text-sm text-text-2 mb-4 line-clamp-2">
                   {project.description || 'No description provided'}
                 </p>
-                <div className="flex items-center justify-between text-xs text-text-3">
-                  <span>Created {formatRelativeTime(project.created_at)}</span>
-                  <span>Updated {formatRelativeTime(project.updated_at)}</span>
+                <div className="mt-auto space-y-1 text-xs text-text-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span>Created</span>
+                    <span className="whitespace-nowrap tabular-nums">
+                      {formatRelativeTime(project.created_at)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span>Updated</span>
+                    <span className="whitespace-nowrap tabular-nums">
+                      {formatRelativeTime(project.updated_at)}
+                    </span>
+                  </div>
                 </div>
               </CardBody>
             </Card>

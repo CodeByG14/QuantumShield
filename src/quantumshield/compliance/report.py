@@ -15,11 +15,23 @@ def _cell(value: Any) -> str:
     return str(value).replace("|", "\\|").replace("\n", " ")
 
 
+def _finding_group_key(item: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
+    return (
+        str(item.get("algorithm") or "unknown").casefold(),
+        str(item.get("role") or "unknown").casefold(),
+        str(item.get("variant") or "").casefold(),
+        str(item.get("curve") or "").casefold(),
+        str(item.get("key_size") or ""),
+    )
+
+
 def render_markdown(report: Mapping[str, Any]) -> str:
     summary = report.get("summary", {})
     counts = summary.get("by_status", {})
     lines = [
         "# QuantumShield Compliance Assessment",
+        "",
+        f"> **{_cell(report.get('headline') or summary.get('headline') or 'No headline available.')}**",
         "",
         f"- **As of:** `{report.get('as_of', 'unknown')}`",
         f"- **Assessment ID:** `{report.get('assessment_id', 'unknown')}`",
@@ -35,31 +47,85 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     framework_counts = summary.get("by_framework", {})
     nist_counts = framework_counts.get("NIST IR 8547", {})
     cnsa_counts = framework_counts.get("CNSA 2.0 / CNSSP No. 15", {})
-    for status in ("compliant", "deprecated-soon", "past-deadline", "not assessed"):
+    for status in ("compliant", "deprecated-soon", "past-deadline", "not assessed", "not applicable"):
         lines.append(f"| {status} | {counts.get(status, 0)} | {nist_counts.get(status, 0)} | {cnsa_counts.get(status, 0)} |")
     lines += [
         "",
-        "## Findings and rule results",
+        "## Findings",
         "",
-        "| Finding | Algorithm / variant | Role | Framework | Rule | Status | Deadline year | Estimated plan completion | Before deadline? | Sources |",
-        "|---|---|---|---|---|---|---:|---|---|---|",
+        "| Findings | Algorithm / variant | Role | NIST IR 8547 | CNSA 2.0 / CNSSP No. 15 | NIST deadline | Estimated plan completion | Files | Sources |",
+        "|---:|---|---|---|---|---:|---|---|---|",
     ]
+    findings: dict[tuple[str, str, str, str, str], list[Mapping[str, Any]]] = {}
     for item in report.get("results", []):
-        algo = str(item.get("algorithm") or "unknown")
-        variant = item.get("variant")
+        if isinstance(item, Mapping):
+            findings.setdefault(_finding_group_key(item), []).append(item)
+
+    for items in findings.values():
+        primary = items[0]
+        algo = str(primary.get("algorithm") or "unknown")
+        variant = primary.get("variant")
         if variant:
             algo += f" / {variant}"
+        by_framework: dict[str, list[Mapping[str, Any]]] = {}
+        for item in items:
+            by_framework.setdefault(str(item.get("framework") or "Other"), []).append(item)
+
+        def summarize_framework(framework: str) -> tuple[str, list[Mapping[str, Any]]]:
+            framework_items = by_framework.get(framework, [])
+            status_counts: dict[str, int] = {}
+            for item in framework_items:
+                status = str(item.get("status") or "unknown")
+                status_counts[status] = status_counts.get(status, 0) + 1
+            status = "; ".join(
+                f"{label} ({count})" if count > 1 else label
+                for label, count in sorted(status_counts.items())
+            ) or "—"
+            return status, framework_items
+
+        nist_status, nist_items = summarize_framework("NIST IR 8547")
+        cnsa_status, _ = summarize_framework("CNSA 2.0 / CNSSP No. 15")
+        sources = {
+            source.get("id"): source
+            for item in items
+            for source in item.get("sources", [])
+            if source.get("id")
+        }
         source_links = ", ".join(
             f"[{src.get('id')}]({src.get('url')}) ({src.get('publication_status')})"
-            for src in item.get("sources", [])
+            for src in sources.values()
         ) or "—"
+        files = sorted({file for item in items for file in item.get("files", [])})
+        completion_dates = {
+            item.get("plan_completion_date")
+            for item in items
+            if item.get("plan_completion_date")
+        }
+        completion = ", ".join(sorted(completion_dates)) or "—"
+        deadlines = sorted({str(item["deadline_year"]) for item in nist_items if item.get("deadline_year") is not None})
+        deadline = ", ".join(deadlines) or "—"
+        comparisons = {
+            item.get("plan_finishes_before_deadline")
+            for item in nist_items
+            if item.get("plan_finishes_before_deadline") is not None
+        }
+        if comparisons == {True}:
+            completion += " (before deadline)"
+        elif comparisons == {False}:
+            completion += " (after deadline)"
+        finding_ids = {item.get("finding_id") for item in items if item.get("finding_id")}
         lines.append("| " + " | ".join(_cell(v) for v in (
-            item.get("finding_id"), algo, item.get("role"), item.get("framework"),
-            item.get("rule_id"), item.get("status"), item.get("deadline_year"),
-            item.get("plan_completion_date"), item.get("plan_finishes_before_deadline"), source_links,
+            len(finding_ids), algo, primary.get("role"), nist_status,
+            cnsa_status, deadline, completion,
+            ", ".join(files) or "—", source_links,
         )) + " |")
-        if item.get("reason"):
-            lines.append(f"\n> **{_cell(item.get('finding_id'))} — {_cell(item.get('framework'))}:** {_cell(item.get('reason'))}\n")
+        reasons = {
+            (item.get("framework"), item.get("reason"))
+            for item in items
+            if item.get("reason")
+        }
+        for framework, reason in sorted(reasons):
+            lines.append(f"\n> **{_cell(algo)} — {_cell(framework)}:** {_cell(reason)}\n")
     lines += ["", "## Source register", ""]
     for source in report.get("sources", []):
         lines.append(

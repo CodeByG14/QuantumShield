@@ -69,7 +69,7 @@ class ArtifactConnection(Connection):
                 "assessment_json": self.assessment_json,
                 "assessment_id": self.assessment_json["assessment_id"],
             })
-        if "FROM migration_plans WHERE assessment_id" in query:
+        if "FROM migration_plans" in query:
             if self.plan_json is None:
                 return Result()
             return Result({
@@ -79,7 +79,7 @@ class ArtifactConnection(Connection):
                 "summary_json": self.plan_summary,
                 "generated_at": self.plan_generated_at,
             })
-        if "FROM compliance_reports WHERE assessment_id" in query:
+        if "FROM compliance_reports" in query:
             if self.report_json is None:
                 return Result()
             return Result({
@@ -97,8 +97,11 @@ class ArtifactConnection(Connection):
             self.plan_summary = params[4].obj
             self.plan_generated_at = datetime.now(timezone.utc)
             return Result({"generated_at": self.plan_generated_at})
-        if "SELECT mp.plan_json" in query:
-            return Result({"plan_json": self.plan_json})
+        if "SELECT mp.migration_plan_id, mp.plan_json" in query:
+            return Result({
+                "migration_plan_id": self.plan_id,
+                "plan_json": self.plan_json,
+            })
         if "INSERT INTO compliance_reports" in query:
             self.report_json = params[4].obj
             self.report_id = params[0]
@@ -344,10 +347,7 @@ def test_sbom_assessment_drives_database_plan_and_compliance_routes(tmp_path):
         session,
     )
     compliance_response = routes[("/compliance", "POST")](
-        ComplianceRequest(
-            assessment_id=assessment.assessment_id,
-            migration_plan_id=plan_response["migration_plan_id"],
-        ),
+        ComplianceRequest(assessment_id=assessment.assessment_id),
         pool,
         session,
     )
@@ -390,3 +390,55 @@ def test_sbom_assessment_drives_database_plan_and_compliance_routes(tmp_path):
     assert saved_reports["plan"]["migration_plan_id"] == original_plan_id
     assert saved_reports["compliance_report"]["report_id"] == original_report_id
     assert saved_reports["compliance_report"]["as_of"] == original_as_of
+
+
+def test_zip_scan_job_with_confidentiality_years_triggers_mosca_and_wave1(tmp_path, monkeypatch):
+    root = tmp_path / "workspaces"
+    workspace_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    scan_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    project_id = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    workspace = root / workspace_id
+    workspace.mkdir(parents=True)
+    with zipfile.ZipFile(workspace / "upload.zip", "w") as archive:
+        archive.writestr(
+            "project/src/kex.py",
+            "from cryptography.hazmat.primitives.asymmetric import dh\n"
+            "params = dh.generate_parameters(generator=2, key_size=2048)\n",
+        )
+    monkeypatch.setattr(service, "workspace_root", lambda: root)
+    pool = Pool()
+
+    service.run_scan_job(
+        pool,
+        scan_run_id=scan_id,
+        project_id=project_id,
+        workspace_id=workspace_id,
+        input_kind="zip_archive",
+        input_name="project.zip",
+        source_reference=None,
+        project_name="mosca-project",
+        context_data={"confidentiality_years": 10},
+    )
+
+    assessment_insert = next(
+        params for query, params in pool.conn.statements
+        if "INSERT INTO assessments" in query
+    )
+    stored_assessment = json.loads(json.dumps(assessment_insert[4].obj))
+    risk = stored_assessment["risks"][0]
+    assert risk["risk_kind"] == "hndl-confidentiality"
+    assert risk["risk_level"] == "very-high"
+    assert risk["risk_score"] >= 60.0
+    assert "confidentiality_years" not in risk["missing_inputs"]
+    assert any("Mosca escalation" in item for item in risk["escalations"])
+
+    plan = build_migration_plan(
+        service.AssessmentResult.model_validate(stored_assessment),
+        plan_id="mosca-plan",
+        start_date="2026-10-29",
+    )
+    task = plan["tasks"][0]
+    assert task["wave"] == "W1"
+    assert task["mosca_check"]["status"] == "exceeds-horizon"
+    assert task["mosca_check"]["threat_horizon_year"] == 2035
+    assert task["mosca_check"]["confidentiality_years"] == 10.0

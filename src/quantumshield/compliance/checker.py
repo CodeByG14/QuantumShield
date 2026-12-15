@@ -21,6 +21,9 @@ FRAMEWORK_CNSA = "CNSA 2.0 / CNSSP No. 15"
 _ALLOWED_CATEGORIES = {"web", "networking", "os", "firmware-signing", "other"}
 _EC_ALGORITHMS = {"ec", "ecdsa", "eddsa", "ecdh", "ecmqv", "mqv", "x25519", "x448"}
 _PUBLIC_KEY_ALGORITHMS = {"rsa", "ecdsa", "eddsa", "ec", "dh", "diffiehellman", "ecdh", "mqv", "ecmqv", "dsa"}
+_NON_PUBLIC_KEY_ROLES = {
+    "hash", "mac", "symmetric-encryption", "key-derivation", "random-generation",
+}
 
 
 class ComplianceAssessmentError(ValueError):
@@ -310,6 +313,24 @@ def _evaluate_framework(
 ) -> dict[str, Any]:
     base = _result_base(finding, framework, category, category_source, scope, scope_source)
     rules = [rule for rule in ruleset["rules"] if rule.get("framework") == framework]
+    has_role_specific_rule = any(
+        _alias_match(finding, rule.get("algorithms", [])) and _role_matches(finding, rule)
+        for rule in rules
+    )
+    if (
+        _norm_role(finding.get("role")) in _NON_PUBLIC_KEY_ROLES
+        and not has_role_specific_rule
+    ):
+        reason = "This ruleset does not assess this non-public-key cryptographic role for quantum transition."
+        return {
+            **base, "rule_id": None, "status": "not applicable", "deadline_year": None,
+            "deadline_effective_date": None, "deprecated_effective_date": None,
+            "warning_start_date": None, "security_strength_bits": None,
+            "status_note": reason, "reason": reason, "plan_completion_date": None,
+            "plan_finishes_before_deadline": None,
+            "plan_comparison_note": "No public-key transition deadline applies to this role.",
+            "sources": [],
+        }
     if framework == FRAMEWORK_CNSA:
         if scope is not True:
             reason = "CNSA/NSS scope was not affirmatively confirmed." if scope is None else "CNSA/NSS scope was explicitly marked not applicable."
@@ -369,16 +390,26 @@ def _evaluate_framework(
         )
         if ambiguous:
             reason = next(iter(reason_texts))
+            common_deadline = {
+                (rule.get("deadline_year"), rule.get("deadline_effective_date"))
+                for rule in candidate_rules
+            }
+            deadline_year, deadline_date = (
+                next(iter(common_deadline)) if len(common_deadline) == 1 else (None, None)
+            )
             source_map: dict[str, dict[str, Any]] = {}
             for candidate in candidate_rules:
                 for source in _sources_for(candidate, ruleset["sources_by_id"]):
                     source_map[source["id"]] = source
             return {
                 **base, "rule_id": None, "rule_candidate_ids": [rule["id"] for rule in candidate_rules],
-                "status": "not assessed", "deadline_year": None,
-                "deadline_effective_date": None, "deprecated_effective_date": None,
+                "status": "not assessed", "deadline_year": deadline_year,
+                "deadline_effective_date": deadline_date, "deprecated_effective_date": None,
                 "warning_start_date": None, "security_strength_bits": None,
-                "status_note": "More than one strength-specific rule could apply if parameters were known.",
+                "status_note": (
+                    "The matching public-key family has a common outer transition deadline, "
+                    "but its strength-specific rule cannot be selected without key parameters."
+                ),
                 "reason": reason, "plan_completion_date": None,
                 "plan_finishes_before_deadline": None,
                 "plan_comparison_note": "No comparison because security strength is not known.",
@@ -445,7 +476,7 @@ def check_compliance(
                 plan_data, str(assessment_data["assessment_id"]),
             ))
 
-    status_names = ("compliant", "deprecated-soon", "past-deadline", "not assessed")
+    status_names = ("compliant", "deprecated-soon", "past-deadline", "not assessed", "not applicable")
     statuses = {status: sum(result["status"] == status for result in results) for status in status_names}
     framework_summaries = {
         framework: {
@@ -459,12 +490,52 @@ def check_compliance(
     all_sources = sorted(ruleset["sources_by_id"].values(), key=lambda source: source["id"])
     warnings = [
         "This report is an engineering planning aid, not legal advice, a certification, or proof of system compliance.",
-        "NIST IR 8547 is an Initial Public Draft in the cited source; matching dates are proposed draft guidance, not final requirements.",
+        "NIST IR 8547 is final guidance. Its transition schedules apply to NIST standards and guidelines; they do not by themselves establish legal applicability to every system.",
         "CNSA transition rules apply only when cnsa_scope_confirmed is explicitly true; a system_category alone does not establish NSS applicability.",
         "This version assesses legacy classical-public-key transition rules for CNSA scope. It does not infer whether a system is new or legacy, and it does not verify capability support required for new commercial NSS from 2027 because that capability is not represented in assessment findings.",
         "Migration completion dates are estimates derived from plan timeline_months, not actual completion commitments.",
         "A status of compliant means only that the matched rule did not identify a transition warning/deadline as of the selected date; it does not mean overall system compliance.",
     ]
+    nist_public_key_rules = {
+        rule["id"] for rule in ruleset["rules"]
+        if rule.get("framework") == FRAMEWORK_NIST and rule.get("kind") == "public_key_strength"
+    }
+    potentially_vulnerable = {
+        row["finding_id"]
+        for row in results
+        if row["framework"] == FRAMEWORK_NIST
+        and (
+            row.get("rule_id") in nist_public_key_rules
+            or bool(set(row.get("rule_candidate_ids", [])) & nist_public_key_rules)
+        )
+    }
+    coverage = assessment_data.get("coverage")
+    analyzed_files = (
+        coverage.get("files_in_scope_analyzed", coverage.get("files_analyzed"))
+        if isinstance(coverage, Mapping) else None
+    )
+    analyzed_text = (
+        f"{analyzed_files} analyzed files"
+        if isinstance(analyzed_files, int) and not isinstance(analyzed_files, bool)
+        else "the analyzed inputs"
+    )
+    if potentially_vulnerable:
+        headline = (
+            f"Potentially quantum-vulnerable public-key cryptography was detected in "
+            f"{len(potentially_vulnerable)} finding(s) across {analyzed_text}."
+        )
+    else:
+        headline = (
+            f"No quantum-vulnerable public-key cryptography was detected in {analyzed_text}."
+        )
+    coverage_incomplete = isinstance(coverage, Mapping) and any(
+        coverage.get(field, 0) for field in (
+            "files_in_scope_partial", "files_in_scope_failed",
+            "files_in_scope_skipped", "files_unsupported_in_scope",
+        )
+    )
+    if coverage_incomplete:
+        headline += " File coverage was incomplete, so absence of findings is not conclusive."
     return {
         "report_version": "1.0.0",
         "generated_at": generated_at.isoformat(),
@@ -476,7 +547,11 @@ def check_compliance(
         "summary": {
             "findings": len(findings), "results": len(results), "by_status": statuses,
             "by_framework": framework_summaries,
+            "headline": headline,
+            "quantum_vulnerable_public_key_findings": len(potentially_vulnerable),
+            "analyzed_files": analyzed_files,
         },
+        "headline": headline,
         "scope": {
             "system_category": project_context.get("system_category"),
             "cnsa_scope_confirmed": project_context.get("cnsa_scope_confirmed"),

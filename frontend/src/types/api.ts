@@ -151,6 +151,24 @@ export interface HealthResponse {
   database: string
 }
 
+export type SystemCategory =
+  | 'web'
+  | 'networking'
+  | 'os'
+  | 'firmware-signing'
+  | 'other'
+
+export interface ProjectContextInput {
+  data_sensitivity?: number
+  confidentiality_years?: number
+  exposure?: number
+  system_criticality?: number
+  migration_years?: number
+  threat_horizon_year?: number
+  system_category?: SystemCategory
+  cnsa_scope_confirmed?: boolean
+}
+
 // Scan submission form data
 export interface ScanFormData {
   source_type: ScanInputKind

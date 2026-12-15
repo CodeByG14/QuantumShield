@@ -9,6 +9,7 @@ algorithms the code actually calls.
 import json
 import re
 import tomllib
+import xml.etree.ElementTree as ET
 
 from quantumshield.common.models import (
     Confidence,
@@ -19,6 +20,7 @@ from quantumshield.common.models import (
     FindingStatus,
 )
 from quantumshield.discovery.stage import StageOutput
+from quantumshield.discovery.xml_scanner import _local_name, safe_parse_xml
 
 KNOWN_CRYPTO_LIBS = {
     "cryptography": "RSA, ECC, DH, AES, SHA-2 and X.509 support",
@@ -36,7 +38,20 @@ KNOWN_CRYPTO_LIBS = {
     "@noble/curves": "JavaScript elliptic-curve cryptography; APIs depend on application calls",
     "@noble/ciphers": "JavaScript cipher implementations; APIs depend on application calls",
     "@noble/hashes": "JavaScript hash implementations; APIs depend on application calls",
+    "bcprov": "Java BouncyCastle cryptography provider (RSA, ECC, AES, PQC)",
+    "bcpkix": "Java BouncyCastle PKIX / CMS / X.509 support",
+    "nimbus-jose-jwt": "Java JOSE/JWT signing and encryption; algorithms depend on application calls",
+    "jjwt": "Java JWT signing and verification; algorithms depend on application configuration",
+    "jjwt-api": "Java JWT signing and verification; algorithms depend on application configuration",
+    "jjwt-impl": "Java JWT signing and verification; algorithms depend on application configuration",
+    "conscrypt": "Java TLS and OpenSSL/BoringSSL provider",
+    "netty-tcnative": "Java Netty native OpenSSL/TLS provider",
+    "xmlsec": "Apache Santuario XML Signature and Encryption",
+    "tink": "Google Tink cryptographic library",
+    "commons-crypto": "Apache Commons Crypto AES/cipher wrapper",
 }
+
+_MAVEN_PREFIX_ALIASES = ("bcprov", "bcpkix", "jjwt", "conscrypt", "netty-tcnative")
 
 _NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
@@ -133,23 +148,68 @@ def _canonical_line(line: str) -> str:
     return re.sub(r"[-_.]+", "-", line).lower()
 
 
+def _match_known_crypto_lib(name: str) -> str | None:
+    if name in KNOWN_CRYPTO_LIBS:
+        return name
+    for prefix in _MAVEN_PREFIX_ALIASES:
+        if name.startswith(prefix + "-"):
+            return prefix
+    return None
+
+
+def _pom_xml(text: str) -> list[tuple[str, int | None, str, str]]:
+    root = safe_parse_xml(text)
+    lines = text.splitlines()
+    results: list[tuple[str, int | None, str, str]] = []
+    for elem in root.iter():
+        if _local_name(elem.tag) != "dependency":
+            continue
+        fields: dict[str, str] = {}
+        for child in elem:
+            if child.text and child.text.strip():
+                fields[_local_name(child.tag)] = child.text.strip()
+        artifact = fields.get("artifactId")
+        if not artifact:
+            continue
+        group = fields.get("groupId", "")
+        version = fields.get("version", "")
+        scope = fields.get("scope", "compile")
+        canonical = _canonical(artifact)
+        lineno = next(
+            (
+                idx
+                for idx, ln in enumerate(lines, start=1)
+                if f">{artifact}<" in ln
+            ),
+            None,
+        )
+        coord = ":".join(p for p in (group, artifact, version) if p)
+        results.append((canonical, lineno, coord, scope))
+    return results
+
+
 def scan_manifest(text: str, rel_path: str, file_name: str) -> StageOutput:
     try:
         if file_name == "pyproject.toml":
             deps = [(name, line, spec, "declared") for name, line, spec in _pyproject(text)]
         elif file_name == "package.json":
             deps = _package_json(text)
+        elif file_name == "pom.xml":
+            deps = _pom_xml(text)
         else:
             deps = [(name, line, spec, "declared") for name, line, spec in _requirements(text)]
     except tomllib.TOMLDecodeError as exc:
         return StageOutput(ok=False, reason=f"invalid TOML: {exc}")
+    except ET.ParseError as exc:
+        return StageOutput(ok=False, reason=f"invalid XML: {exc}")
     except (json.JSONDecodeError, ValueError) as exc:
         return StageOutput(ok=False, reason=f"invalid manifest: {exc}")
 
     by_lib: dict[str, list[tuple[int | None, str, str]]] = {}
     for name, lineno, spec, scope in deps:
-        if name in KNOWN_CRYPTO_LIBS:
-            by_lib.setdefault(name, []).append((lineno, spec, scope))
+        matched = _match_known_crypto_lib(name)
+        if matched:
+            by_lib.setdefault(matched, []).append((lineno, spec, scope))
 
     findings = []
     for lib, entries in sorted(by_lib.items()):

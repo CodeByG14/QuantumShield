@@ -77,3 +77,37 @@ def test_package_json_preserves_runtime_and_development_dependency_scope():
     assert scopes["library:crypto-js"] == "runtime"
     assert scopes["library:node-forge"] == "development"
     assert all(f.status == FindingStatus.POTENTIAL for f in out.findings)
+
+
+def test_pom_xml_detects_java_crypto_libraries_and_rejects_xxe():
+    pom = """<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <dependencies>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.78</version>
+    </dependency>
+    <dependency>
+      <groupId>com.nimbusds</groupId>
+      <artifactId>nimbus-jose-jwt</artifactId>
+      <version>9.37</version>
+      <scope>compile</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+      <version>3.2.0</version>
+    </dependency>
+  </dependencies>
+</project>
+"""
+    out = scan_manifest(pom, "pom.xml", "pom.xml")
+    assert out.ok
+    assert libs(out) == {"library:bcprov", "library:nimbus-jose-jwt"}
+    bc = next(f for f in out.findings if f.algorithm == "library:bcprov")
+    assert bc.evidence[0].line_start == 5
+    assert bc.evidence[0].metadata["dependency_scope"] == "compile"
+
+    xxe_pom = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><project/>'
+    bad = scan_manifest(xxe_pom, "pom.xml", "pom.xml")
+    assert not bad.ok and "DOCTYPE" in bad.reason

@@ -1,9 +1,9 @@
-ruleset_version: "1.0.0"
-updated_on: "2026-10-25"
+ruleset_version: "1.1.0"
+updated_on: "2026-11-30"
 description: >-
-  A conservative, source-backed transition-planning ruleset for NIST IR 8547
-  (initial public draft) and CNSA 2.0/NSS transition guidance. These rules do
-  not establish legal applicability or certify a system.
+  A conservative, source-backed transition-planning ruleset for final NIST IR
+  8547 and CNSA 2.0/NSS transition guidance. These rules do not establish legal
+  applicability or certify a system.
 
 system_category_mapping:
   web:
@@ -23,12 +23,12 @@ system_category_mapping:
     source_ids: [nsa_cnssp15_timeline_2026]
 
 sources:
-  - id: nist_ir_8547_ipd
-    title: "NIST IR 8547, Transition to Post-Quantum Cryptography Standards (Initial Public Draft)"
-    published_on: "2024-11-12"
-    publication_status: "draft"
-    url: "https://csrc.nist.gov/pubs/ir/8547/ipd"
-    scope: "NIST's proposed transition schedule for quantum-vulnerable public-key schemes and 112-bit symmetric standards. Draft; not a final mandatory deadline by itself."
+  - id: nist_ir_8547_final
+    title: "NIST IR 8547, Transition to Post-Quantum Cryptography Standards"
+    published_on: "2026-10-27"
+    publication_status: "final"
+    url: "https://csrc.nist.gov/pubs/ir/8547/final"
+    scope: "Final NIST transition guidance: approved quantum-vulnerable public-key schemes at 112 or more classical security bits are deprecated after 2030 and disallowed after 2035; listed 112-bit symmetric standards are disallowed in 2030."
   - id: nist_fips_203
     title: "FIPS 203, Module-Lattice-Based Key-Encapsulation Mechanism Standard"
     published_on: "2024-08-13"
@@ -89,8 +89,8 @@ rules:
     deprecated_effective_date: "2031-01-01"
     deadline_year: 2035
     deadline_effective_date: "2036-01-01"
-    status_note: "The draft proposes deprecation after 2030 and disallowance after 2035 for the listed 112-bit public-key schemes."
-    source_ids: [nist_ir_8547_ipd]
+    status_note: "Final IR 8547 identifies approved public-key schemes at 112-bit classical security strength for deprecation after 2030 and disallowance after 2035."
+    source_ids: [nist_ir_8547_final]
   - id: NIST-IR8547-PUBLICKEY-128-PLUS
     framework: "NIST IR 8547"
     kind: public_key_strength
@@ -98,10 +98,11 @@ rules:
     roles: [signature, key-establishment, undetermined]
     min_strength_bits: 128
     max_strength_bits: null
+    deprecated_effective_date: "2031-01-01"
     deadline_year: 2035
     deadline_effective_date: "2036-01-01"
-    status_note: "The draft proposes disallowance after 2035 for public-key schemes at 128 bits of security strength or higher."
-    source_ids: [nist_ir_8547_ipd]
+    status_note: "Final IR 8547 identifies approved public-key schemes at 128 or more classical security bits for deprecation after 2030 and disallowance after 2035."
+    source_ids: [nist_ir_8547_final]
   - id: NIST-IR8547-SYMMETRIC-112
     framework: "NIST IR 8547"
     kind: named_algorithms
@@ -109,36 +110,36 @@ rules:
     roles: [hash, undetermined]
     deadline_year: 2030
     deadline_effective_date: "2030-01-01"
-    status_note: "The draft states that NIST symmetric cryptography standards at 112-bit security strength will be disallowed in 2030; the listed hash variants have 112-bit collision strength in its table. It does not assign an earlier deprecated period in this rule."
-    source_ids: [nist_ir_8547_ipd]
+    status_note: "Final IR 8547 states that 112-bit NIST symmetric standards, including these 112-bit collision-strength hash variants, will be disallowed in 2030."
+    source_ids: [nist_ir_8547_final]
   - id: NIST-FIPS-PQC-MLKEM
     framework: "NIST IR 8547"
     kind: approved_pqc
     algorithms: [ml-kem, module-lattice-based-key-encapsulation-mechanism]
     roles: [key-establishment, undetermined]
     status_note: "ML-KEM is standardized in final FIPS 203; no phase-out deadline from this ruleset is assigned."
-    source_ids: [nist_fips_203, nist_ir_8547_ipd]
+    source_ids: [nist_fips_203, nist_ir_8547_final]
   - id: NIST-FIPS-PQC-MLDSA
     framework: "NIST IR 8547"
     kind: approved_pqc
     algorithms: [ml-dsa, module-lattice-based-digital-signature-algorithm]
     roles: [signature, undetermined]
     status_note: "ML-DSA is standardized in final FIPS 204; no phase-out deadline from this ruleset is assigned."
-    source_ids: [nist_fips_204, nist_ir_8547_ipd]
+    source_ids: [nist_fips_204, nist_ir_8547_final]
   - id: NIST-FIPS-PQC-SLHDSA
     framework: "NIST IR 8547"
     kind: approved_pqc
     algorithms: [slh-dsa, stateless-hash-based-digital-signature-algorithm]
     roles: [signature, undetermined]
     status_note: "SLH-DSA is standardized in final FIPS 205; no phase-out deadline from this ruleset is assigned."
-    source_ids: [nist_fips_205, nist_ir_8547_ipd]
+    source_ids: [nist_fips_205, nist_ir_8547_final]
   - id: NIST-SP800208-PQC-SIGNATURES
     framework: "NIST IR 8547"
     kind: approved_pqc
     algorithms: [lms, hss, xmss, xmssmt]
     roles: [signature, undetermined]
-    status_note: "The IR 8547 draft lists these stateful hash-based signature schemes as post-quantum signature options; usage and state management still require standards-specific controls."
-    source_ids: [nist_sp_800_208, nist_ir_8547_ipd]
+    status_note: "IR 8547 lists these stateful hash-based signature schemes as post-quantum signature options; usage and state management still require standards-specific controls."
+    source_ids: [nist_sp_800_208, nist_ir_8547_final]
 
   - id: CNSA2-LEGACY-PUBLICKEY-2030
     framework: "CNSA 2.0 / CNSSP No. 15"

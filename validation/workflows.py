@@ -171,7 +171,7 @@ def evaluate_compliance_report(
         if plan_finishes_before_deadline is not True:
             issues.append("expected the linked migration plan to finish before the compliance deadline")
 
-    if "https://csrc.nist.gov/pubs/ir/8547/ipd" not in markdown:
+    if "https://csrc.nist.gov/pubs/ir/8547/final" not in markdown:
         issues.append("compliance Markdown report is missing the expected NIST IR 8547 source link")
     if not markdown.startswith("# QuantumShield Compliance Assessment"):
         issues.append("compliance Markdown report does not have the expected report heading")
@@ -184,7 +184,7 @@ def evaluate_compliance_report(
         "observed_status": observed_status,
         "plan_completion_date": plan_completion_date,
         "plan_finishes_before_deadline": plan_finishes_before_deadline,
-        "markdown_has_source_link": "https://csrc.nist.gov/pubs/ir/8547/ipd" in markdown,
+        "markdown_has_source_link": "https://csrc.nist.gov/pubs/ir/8547/final" in markdown,
         "issues": issues,
     }
 

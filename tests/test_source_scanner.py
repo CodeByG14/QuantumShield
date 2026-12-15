@@ -154,10 +154,12 @@ def test_javascript_operations_cover_cipher_signing_key_derivation_and_randomnes
 def test_js_comments_and_strings_cannot_create_confirmed_api_calls():
     src = (
         "const description = \"crypto.createHash('md5')\";\n"
+        "const label = 'SHA-256';\n"
         "// crypto.createHash('md5')\n"
         "const harmless = 1;\n"
     )
     findings = scan(src, Language.JAVASCRIPT, "tests/crypto.test.js")
+    assert all(f.algorithm != "SHA-256" for f in findings)
     assert all(f.status == FindingStatus.POTENTIAL for f in findings)
     assert all(
         e.evidence_type != EvidenceType.API_CALL

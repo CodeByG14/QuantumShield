@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import { useParams, useNavigate, useLocation, Link } from 'react-router-dom'
 import { api } from '@/lib/api-client'
 import { getErrorMessage } from '@/lib/api-errors'
 import { formatDateTime, formatRelativeTime } from '@/lib/formatters'
@@ -15,6 +15,8 @@ import { StatusBadge } from '@/components/ui/Badge'
 export function ProjectDetailPage() {
   const { projectId } = useParams<{ projectId: string }>()
   const navigate = useNavigate()
+  const location = useLocation()
+  const showDetails = Boolean((location.state as { showDetails?: boolean } | null)?.showDetails)
   const [project, setProject] = useState<ProjectOut | null>(null)
   const [scans, setScans] = useState<ScanStatusOut[]>([])
   const [loading, setLoading] = useState(true)
@@ -22,6 +24,39 @@ export function ProjectDetailPage() {
   const [showDeleteModal, setShowDeleteModal] = useState(false)
   const [deletingProject, setDeletingProject] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const loadProject = useCallback(async () => {
+    if (!projectId) return
+
+    let redirected = false
+    try {
+      setLoading(true)
+      setError(null)
+
+      if (!showDetails) {
+        const latestScans = await api.listProjectScans(projectId, 1, 0)
+        if (latestScans.items.length > 0) {
+          redirected = true
+          navigate(`/scans/${latestScans.items[0].scan_run_id}`, { replace: true })
+          return
+        }
+      }
+
+      // Load project details and scans
+      const [projectData, scansData] = await Promise.all([
+        api.getProject(projectId),
+        api.listProjectScans(projectId, 50, 0),
+      ])
+      setProject(projectData)
+      setScans(scansData.items)
+    } catch (err) {
+      setError(getErrorMessage(err))
+    } finally {
+      if (!redirected) {
+        setLoading(false)
+      }
+    }
+  }, [navigate, projectId, showDetails])
 
   useEffect(() => {
     if (!projectId) {
@@ -31,28 +66,7 @@ export function ProjectDetailPage() {
     }
 
     loadProject()
-  }, [projectId])
-
-  async function loadProject() {
-    if (!projectId) return
-
-    try {
-      setLoading(true)
-      setError(null)
-
-      // Load project details
-      const projectData = await api.getProject(projectId)
-      setProject(projectData)
-
-      // Load project scans
-      const scansData = await api.listProjectScans(projectId, 50, 0)
-      setScans(scansData.items)
-    } catch (err) {
-      setError(getErrorMessage(err))
-    } finally {
-      setLoading(false)
-    }
-  }
+  }, [projectId, loadProject])
 
   async function handleDeleteProject() {
     if (!projectId) return
@@ -70,7 +84,7 @@ export function ProjectDetailPage() {
   }
 
   if (loading) {
-    return <Loading fullScreen text="Loading project..." />
+    return <Loading fullScreen text={showDetails ? 'Loading project...' : 'Loading scan status...'} />
   }
 
   if (error || !project) {

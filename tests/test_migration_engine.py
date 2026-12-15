@@ -211,7 +211,7 @@ def test_non_migration_operation_roles_go_to_investigation(role, algorithm):
     assert rec.target_algorithm is None
 
 
-@pytest.mark.parametrize("context", ["test", "build-tooling", "generated"])
+@pytest.mark.parametrize("context", ["build-tooling", "generated"])
 def test_nonproduction_context_downgrades_urgent_hash_to_investigation(context):
     rec = generate_migration_recommendation(
         make_finding("MD5", CryptoRole.HASH, source_context=context)
@@ -221,6 +221,17 @@ def test_nonproduction_context_downgrades_urgent_hash_to_investigation(context):
     assert rec.action_type == "manual-review"
     assert rec.target_algorithm is None
     assert context in rec.rationale
+
+
+def test_test_context_is_informational_not_migration_work():
+    rec = generate_migration_recommendation(
+        make_finding("SHA-256", CryptoRole.HASH, source_context="test")
+    )
+    assert rec is not None
+    assert rec.action_type == "no-action-needed"
+    assert rec.category == "INFORMATIONAL"
+    assert rec.target_algorithm is None
+    assert "test code" in rec.rationale
 
 
 def _assessment(findings, risks=()):
@@ -319,6 +330,9 @@ def test_plan_assigns_waves_effort_dates_and_excludes_no_action_effort():
     assert tasks["CRYPTO-105"]["wave"] == "W2"
     assert tasks["CRYPTO-101"]["effort_person_days"] == {"minimum": 8.5, "maximum": 21.0}
     assert tasks["CRYPTO-104"]["effort_person_days"] == {"minimum": 0.0, "maximum": 0.0}
+    assert tasks["CRYPTO-104"]["wave"] is None
+    assert tasks["CRYPTO-104"]["start_date"] is None
+    assert tasks["CRYPTO-104"]["end_date"] is None
     assert tasks["CRYPTO-101"]["mosca_check"]["status"] == "insufficient-inputs"
     assert first["tasks"] == second["tasks"]
     assert first["waves"] == second["waves"]
@@ -344,6 +358,26 @@ def test_plan_assigns_waves_effort_dates_and_excludes_no_action_effort():
             task("TASK-001", ["TASK-002"]),
             task("TASK-002", ["TASK-001"]),
         ])
+
+
+def test_investigation_tasks_have_small_effort_but_no_scheduled_wave():
+    from quantumshield.scoring.migration_plan_writer import build_migration_plan
+
+    finding = make_finding(
+        "unknown", CryptoRole.UNDETERMINED,
+        status=FindingStatus.POTENTIAL,
+        confidence=Confidence.LOW,
+        source_context="production",
+    )
+    plan = build_migration_plan(
+        _assessment([finding]), plan_id="investigation-only", start_date="2026-10-29"
+    )
+    task = plan["tasks"][0]
+    assert task["category"] == "INVESTIGATION"
+    assert task["effort_person_days"] == {"minimum": 0.5, "maximum": 1.0}
+    assert task["wave"] is None
+    assert task["start_date"] is None
+    assert task["end_date"] is None
 
 
 def test_same_component_key_establishment_precedes_signature_migration():

@@ -19,6 +19,7 @@ from quantumshield.scoring.migration_engine import (
     MigrationTask,
     generate_migration_tasks,
 )
+from quantumshield.scoring.policy import DEFAULT_THREAT_HORIZON_YEAR
 
 
 def _rootfs_inventory(assessment: AssessmentResult) -> list[dict[str, Any]]:
@@ -66,7 +67,7 @@ def _estimate_effort(task: MigrationTask) -> tuple[float, float]:
     if task.action_type == "no-action-needed":
         return 0.0, 0.0
     bases = {
-        "INVESTIGATION": (1.0, 2.0),
+        "INVESTIGATION": (0.5, 1.0),
         "CLASSICAL_HYGIENE": (1.0, 3.0),
         "DEPENDENCY": (2.0, 6.0),
         "PQC_MIGRATION": (
@@ -76,22 +77,23 @@ def _estimate_effort(task: MigrationTask) -> tuple[float, float]:
         ),
     }
     minimum, maximum = bases.get(task.category, (1.0, 3.0))
-    additional_locations = max(0, len(set(task.affected_locations)) - 1)
+    additional_locations = (
+        0 if task.category == "INVESTIGATION"
+        else max(0, len(set(task.affected_locations)) - 1)
+    )
     minimum = min(20.0, minimum + 0.5 * additional_locations)
     maximum = min(40.0, maximum + 1.0 * additional_locations)
     return minimum, max(minimum, maximum)
 
 
-def _wave_for_task(task: MigrationTask, risk: Any | None) -> int:
-    if task.action_type == "no-action-needed":
-        return 4
+def _wave_for_task(task: MigrationTask, risk: Any | None) -> int | None:
+    if task.action_type == "no-action-needed" or task.category == "INVESTIGATION":
+        return None
     risk_level = getattr(getattr(risk, "risk_level", None), "value", None)
     escalations = getattr(risk, "escalations", []) or []
     if risk_level in {"critical", "very-high"} and any(
         "mosca" in str(item).casefold() for item in escalations
     ):
-        return 1
-    if task.category == "INVESTIGATION" and task.effort_person_days_max <= 2:
         return 1
     if task.action_type == "urgent-classical":
         return 2
@@ -133,9 +135,9 @@ def _mosca_check(
     missing = []
     if confidentiality_years is None:
         missing.append("confidentiality_years")
-    if threat_horizon_year is None:
-        missing.append("threat_horizon_year")
     if missing:
+        if threat_horizon_year is None:
+            missing.append("threat_horizon_year")
         return {
             "applicable": True,
             "status": "insufficient-inputs",
@@ -144,6 +146,15 @@ def _mosca_check(
             "assumptions": [],
             "assessment_escalations": list(getattr(risk, "escalations", []) or []),
         }
+
+    assumptions = [
+        "Planned completion is estimated from task wave capacity; calendar-year granularity is used for the horizon comparison."
+    ]
+    if threat_horizon_year is None:
+        threat_horizon_year = DEFAULT_THREAT_HORIZON_YEAR
+        assumptions.append(
+            f"threat_horizon_year was not supplied; policy default {DEFAULT_THREAT_HORIZON_YEAR} is used."
+        )
 
     completion_year = date.fromisoformat(
         task.end_date or datetime.now(timezone.utc).date().isoformat()
@@ -157,9 +168,7 @@ def _mosca_check(
         "threat_horizon_year": int(threat_horizon_year),
         "completion_year": completion_year,
         "assessment_escalations": list(getattr(risk, "escalations", []) or []),
-        "assumptions": [
-            "Planned completion is estimated from task wave capacity; calendar-year granularity is used for the horizon comparison."
-        ],
+        "assumptions": assumptions,
     }
 
 

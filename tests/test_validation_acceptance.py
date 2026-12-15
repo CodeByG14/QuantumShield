@@ -76,7 +76,7 @@ def test_diff_evaluation_rejects_wrong_counts_or_algorithm():
 def test_compliance_artifact_evaluator_checks_assessment_id_and_source():
     good = evaluate_compliance_artifacts(
         {"assessment_id": "a", "results": [{"rule_id": "x", "status": "not assessed"}]},
-        "# QuantumShield Compliance Assessment\n\nhttps://csrc.nist.gov/pubs/ir/8547/ipd\n",
+        "# QuantumShield Compliance Assessment\n\nhttps://csrc.nist.gov/pubs/ir/8547/final\n",
         expected_assessment_id="a",
     )
     assert good["valid"] is True
