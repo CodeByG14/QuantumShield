@@ -18,6 +18,16 @@ def token_hash(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def _resolve_raw_token(request: Request) -> str | None:
+    """Extract session token from Authorization: Bearer header first, then cookie."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    return request.cookies.get(COOKIE_NAME) or None
+
+
 def get_local_session(
     request: Request,
     response: Response,
@@ -25,11 +35,12 @@ def get_local_session(
 ) -> dict[str, Any]:
     """Resolve the current session or create a fresh anonymous one.
 
-    Returns a dict with at minimum: session_id, display_name, user_id,
-    created_at, last_seen_at, expires_at.
-    user_id is None for anonymous sessions.
+    Checks Authorization: Bearer header first (for cross-origin production
+    clients), then falls back to the session cookie. This ensures the same
+    session is returned regardless of which transport the client uses.
     """
-    raw_token = request.cookies.get(COOKIE_NAME)
+    raw_token = _resolve_raw_token(request)
+
     if raw_token and len(raw_token) <= 256:
         hashed = token_hash(raw_token)
         try:
@@ -51,6 +62,7 @@ def get_local_session(
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Session storage is temporarily unavailable.") from exc
 
+    # No valid token found — create a fresh anonymous session
     raw_token = secrets.token_urlsafe(32)
     hashed = token_hash(raw_token)
     try:
@@ -70,7 +82,7 @@ def get_local_session(
         max_age=SESSION_MAX_AGE_SECONDS,
         httponly=True,
         secure=os.getenv("QUANTUMSHIELD_COOKIE_SECURE", "false").casefold() == "true",
-        samesite="strict",
+        samesite="lax",
         path="/",
     )
     return row
