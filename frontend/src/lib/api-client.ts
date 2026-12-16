@@ -18,10 +18,12 @@ import type {
   DiffRequest,
   DiffOut,
   HealthResponse,
+  AuthResponse,
+  MeResponse,
 } from '@/types/api'
 import { APIError, NetworkError, parseErrorResponse } from '@/lib/api-errors'
 
-const API_BASE_URL = '/api'
+const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '/api'
 
 /**
  * Base fetch wrapper with error handling and session credentials
@@ -128,6 +130,16 @@ export const api = {
   // --- System ---
   health: () => get<HealthResponse>('/health'),
   getDashboardSummary: () => get<DashboardSummary>('/dashboard/summary'),
+
+  // --- Auth ---
+  register: (data: { email: string; password: string; display_name?: string }) =>
+    post<AuthResponse>('/auth/register', data),
+  login: (data: { email: string; password: string }) =>
+    post<AuthResponse>('/auth/login', data),
+  logout: () => post<void>('/auth/logout', {}),
+  getMe: () => get<MeResponse>('/auth/me'),
+  googleAuth: (access_token: string) =>
+    post<AuthResponse>('/auth/google', { access_token }),
 
   // --- Session ---
   getSession: () => get<SessionOut>('/session'),

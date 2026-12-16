@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import goldLogo from '@/assets/lockup-gold.svg'
+import { useAuth } from '@/lib/auth-context'
 
 interface NavItem {
   label: string
@@ -40,6 +41,8 @@ const navItems: NavItem[] = [
 
 export function Sidebar() {
   const location = useLocation()
+  const navigate = useNavigate()
+  const { user, logout } = useAuth()
   const [collapsed, setCollapsed] = useState(false)
 
   useEffect(() => {
@@ -158,14 +161,73 @@ export function Sidebar() {
           </button>
         </div>
 
-        {/* Footer */}
-        <div className={`border-t border-dark-tertiary py-4 text-center text-xs text-text-3 ${collapsed ? 'px-2' : 'px-4'}`}>
-          {collapsed ? (
-            <span title="QuantumShield. All rights reserved.">&copy;</span>
+        {/* User block */}
+        <div className={`border-t border-dark-tertiary py-3 ${collapsed ? 'px-2' : 'px-3'}`}>
+          {user ? (
+            <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3'}`}>
+
+              {/* Avatar — when collapsed: hover shows sign-out overlay */}
+              <div className="relative flex-shrink-0 group">
+                {user.avatar_url ? (
+                  <img
+                    src={user.avatar_url}
+                    alt={user.display_name ?? user.email}
+                    className="h-8 w-8 rounded-full object-cover ring-1 ring-dark-tertiary"
+                  />
+                ) : (
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-dark-accent text-dark-primary text-sm font-bold">
+                    {(user.display_name ?? user.email).charAt(0).toUpperCase()}
+                  </span>
+                )}
+
+                {/* Sign-out overlay — only shown in collapsed mode on hover */}
+                {collapsed && (
+                  <button
+                    type="button"
+                    title="Sign out"
+                    onClick={async () => { await logout(); navigate('/login', { replace: true }) }}
+                    aria-label="Sign out"
+                    className="absolute inset-0 flex items-center justify-center rounded-full bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity duration-150"
+                  >
+                    <svg className="h-4 w-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                        d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h6a2 2 0 012 2v1" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+
+              {/* Name + email + sign-out — only when expanded */}
+              {!collapsed && (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-text-0 leading-tight">
+                      {user.display_name ?? user.email.split('@')[0]}
+                    </p>
+                    <p className="truncate text-[11px] text-text-3 leading-tight">{user.email}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    title="Sign out"
+                    onClick={async () => { await logout(); navigate('/login', { replace: true }) }}
+                    className="flex-shrink-0 rounded p-1 text-text-3 hover:bg-dark-tertiary hover:text-text-0 transition-colors"
+                    aria-label="Sign out"
+                  >
+                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                        d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h6a2 2 0 012 2v1" />
+                    </svg>
+                  </button>
+                </>
+              )}
+            </div>
           ) : (
-            <>
-              &copy; {new Date().getFullYear()} QuantumShield.<br />All rights reserved.
-            </>
+            !collapsed && (
+              <p className="text-xs text-text-3 text-center">
+                &copy; {new Date().getFullYear()} QuantumShield
+              </p>
+            )
           )}
         </div>
       </div>

@@ -32,6 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
 from quantumshield.api.db import get_pool, open_pool
+from quantumshield.api.auth import router as auth_router
 from quantumshield.api.schemas import (
     ComplianceOut,
     ComplianceRequest,
@@ -118,6 +119,8 @@ def create_app(*, pool_factory=None) -> FastAPI:
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Content-Type"],
     )
+
+    app.include_router(auth_router)
 
     @app.get("/health", tags=["system"])
     def health(pool: Any = Depends(get_pool)) -> dict[str, str]:

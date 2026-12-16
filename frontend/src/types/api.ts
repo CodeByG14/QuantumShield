@@ -4,9 +4,27 @@
 export interface SessionOut {
   session_id: string
   display_name: string | null
+  user_id: string | null
   created_at: string
   last_seen_at: string
   expires_at: string | null
+}
+
+export interface UserOut {
+  user_id: string
+  email: string
+  display_name: string | null
+  avatar_url: string | null
+  created_at: string
+}
+
+export interface AuthResponse {
+  user: UserOut
+  session_id: string
+}
+
+export interface MeResponse {
+  user: UserOut
 }
 
 export interface SessionUpdate {

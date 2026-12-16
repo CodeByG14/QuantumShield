@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useRef } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api-client";
 import { getErrorMessage } from "@/lib/api-errors";
 import { formatDateTime, formatDuration } from "@/lib/formatters";
@@ -71,45 +71,7 @@ function SummaryCountGrid({
   );
 }
 
-function NestedSummaryCountGrid({
-  values,
-}: {
-  values?: Record<string, Record<string, number>>;
-}) {
-  if (!values || Object.keys(values).length === 0) return null;
 
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      {Object.entries(values)
-        .sort(([labelA], [labelB]) => labelA.localeCompare(labelB))
-        .map(([label, counts]) => (
-          <div
-            key={label}
-            className="rounded border border-dark-tertiary bg-dark-primary p-3"
-          >
-            <h4 className="text-sm font-medium text-text-1">
-              {formatSummaryLabel(label)}
-            </h4>
-            <dl className="mt-2 grid grid-cols-2 gap-2">
-              {Object.entries(counts)
-                .sort(([countA], [countB]) => countA.localeCompare(countB))
-                .map(([countLabel, count]) => (
-                  <div
-                    key={countLabel}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
-                    <dt className="text-text-3">
-                      {formatSummaryLabel(countLabel)}
-                    </dt>
-                    <dd className="font-semibold text-text-0">{count}</dd>
-                  </div>
-                ))}
-            </dl>
-          </div>
-        ))}
-    </div>
-  );
-}
 
 function CoverageMetric({ label, value }: { label: string; value?: number }) {
   const percent = Math.max(0, Math.min(100, value ?? 0));
@@ -288,16 +250,6 @@ export function ScanStatusPage() {
         },
       ]
     : [];
-  const nestedSummaryBreakdowns: Array<{
-    title: string;
-    values?: Record<string, Record<string, number>>;
-  }> = assessmentSummary
-    ? [
-        { title: "Analysis stages", values: assessmentSummary.stage_counts },
-        { title: "Languages", values: assessmentSummary.language_counts },
-      ]
-    : [];
-
   return (
     <div>
       <PageHeader

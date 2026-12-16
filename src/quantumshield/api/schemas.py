@@ -15,6 +15,7 @@ class StrictModel(BaseModel):
 class SessionOut(BaseModel):
     session_id: UUID
     display_name: str | None = None
+    user_id: UUID | None = None
     created_at: datetime
     last_seen_at: datetime
     expires_at: datetime | None = None

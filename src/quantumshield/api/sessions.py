@@ -1,4 +1,4 @@
-"""Anonymous local browser sessions, scoped to the local workspace."""
+"""Browser sessions — anonymous or linked to an authenticated user."""
 from __future__ import annotations
 
 import hashlib
@@ -23,10 +23,11 @@ def get_local_session(
     response: Response,
     pool: Any = Depends(get_pool),
 ) -> dict[str, Any]:
-    """Resolve the current local session or create a fresh one.
+    """Resolve the current session or create a fresh anonymous one.
 
-    The browser receives an opaque random token; only its SHA-256 hash is stored.
-    This is local workspace separation, not strong user authentication.
+    Returns a dict with at minimum: session_id, display_name, user_id,
+    created_at, last_seen_at, expires_at.
+    user_id is None for anonymous sessions.
     """
     raw_token = request.cookies.get(COOKIE_NAME)
     if raw_token and len(raw_token) <= 256:
@@ -34,7 +35,7 @@ def get_local_session(
         try:
             with pool.connection() as conn:
                 existing = conn.execute(
-                    """SELECT session_id, display_name, created_at, last_seen_at, expires_at
+                    """SELECT session_id, display_name, user_id, created_at, last_seen_at, expires_at
                        FROM local_sessions
                        WHERE token_hash = %s AND (expires_at IS NULL OR expires_at > now())""",
                     (hashed,),
@@ -43,14 +44,13 @@ def get_local_session(
                     updated = conn.execute(
                         """UPDATE local_sessions SET last_seen_at = now()
                            WHERE session_id = %s
-                           RETURNING session_id, display_name, created_at, last_seen_at, expires_at""",
+                           RETURNING session_id, display_name, user_id, created_at, last_seen_at, expires_at""",
                         (existing["session_id"],),
                     ).fetchone()
                     return updated
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Session storage is temporarily unavailable.") from exc
 
-    # A fresh value is generated for every new session; never accept a caller-chosen session ID.
     raw_token = secrets.token_urlsafe(32)
     hashed = token_hash(raw_token)
     try:
@@ -58,7 +58,7 @@ def get_local_session(
             row = conn.execute(
                 """INSERT INTO local_sessions (token_hash, expires_at)
                    VALUES (%s, now() + (%s * interval '1 second'))
-                   RETURNING session_id, display_name, created_at, last_seen_at, expires_at""",
+                   RETURNING session_id, display_name, user_id, created_at, last_seen_at, expires_at""",
                 (hashed, SESSION_MAX_AGE_SECONDS),
             ).fetchone()
     except Exception as exc:
