@@ -40,7 +40,7 @@ export function Layout() {
       </div>
 
       <main className="min-w-0 flex-1 overflow-y-auto">
-        <div className="container mx-auto px-6 py-8 max-w-7xl">
+        <div className="container mx-auto px-4 sm:px-6 py-8 max-w-7xl">
           {/* Spacer so content clears the hamburger button on mobile */}
           <div className="h-6 md:hidden" aria-hidden="true" />
           <Outlet />

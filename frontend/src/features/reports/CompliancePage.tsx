@@ -87,7 +87,7 @@ function FindingIdList({ ids }: { ids: string[] }) {
         {shown.map((id) => (
           <span
             key={id}
-            className="inline-block rounded bg-dark-tertiary px-1.5 py-0.5 font-mono text-xs text-text-2"
+            className="inline-block rounded bg-dark-tertiary px-1.5 py-0.5 font-mono text-xs text-text-2 break-all"
           >
             {id}
           </span>
@@ -349,8 +349,8 @@ export function CompliancePage() {
                         className="rounded-lg border border-dark-tertiary bg-dark-primary p-4"
                       >
                         <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <h4 className="font-semibold text-text-1">{framework}</h4>
+                          <div className="min-w-0">
+                            <h4 className="font-semibold text-text-1 break-words">{framework}</h4>
                           </div>
                           <Badge variant={statusPresentation?.variant ?? 'default'}>
                             {statusPresentation?.label ?? status}
@@ -364,7 +364,7 @@ export function CompliancePage() {
                           {result.rule_id && (
                             <div>
                               <dt className="text-text-3">Matched rule</dt>
-                              <dd className="mt-1 font-mono text-text-1">{result.rule_id}</dd>
+                              <dd className="mt-1 font-mono text-text-1 break-all">{result.rule_id}</dd>
                             </div>
                           )}
                           {result.security_strength_bits != null && (
@@ -446,13 +446,13 @@ export function CompliancePage() {
                       <p className="text-xs font-medium text-text-3">Sources</p>
                       <ul className="mt-1 space-y-1">
                         {sources.map((source) => (
-                          <li key={source.id || source.url} className="text-sm">
+                          <li key={source.id || source.url} className="text-sm break-all">
                             {source.url ? (
                               <a
                                 href={source.url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-brand-accent hover:underline"
+                                className="text-brand-accent hover:underline break-all"
                               >
                                 {source.title || source.id || source.url}
                               </a>

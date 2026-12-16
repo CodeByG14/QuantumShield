@@ -183,7 +183,7 @@ export function ProjectsListPage() {
             >
               <CardBody className="flex flex-col h-full">
                 <div className="flex items-start justify-between mb-2">
-                  <h3 className="text-lg font-semibold text-text-0 flex-1">
+                  <h3 className="text-lg font-semibold text-text-0 flex-1 break-words">
                     {project.project_name}
                   </h3>
                   <button

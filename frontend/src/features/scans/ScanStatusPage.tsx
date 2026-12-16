@@ -63,7 +63,7 @@ function SummaryCountGrid({
             key={label}
             className="rounded border border-dark-tertiary bg-dark-primary p-3"
           >
-            <dt className="text-xs text-text-3">{formatLabel(label)}</dt>
+            <dt className="text-xs text-text-3 break-words">{formatLabel(label)}</dt>
             <dd className="mt-1 text-lg font-semibold text-text-0">{count}</dd>
           </div>
         ))}
@@ -266,7 +266,7 @@ export function ScanStatusPage() {
         }
         action={
           (!isTerminal || showAssessmentLink) && (
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               {!isTerminal && (
                 <Button
                   variant="outline"
@@ -315,7 +315,7 @@ export function ScanStatusPage() {
         {/* Status Card */}
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-semibold text-text-0">Scan Status</h2>
               <StatusBadge status={scan.status} />
             </div>
@@ -328,14 +328,14 @@ export function ScanStatusPage() {
               </div>
               <div>
                 <dt className="text-sm text-text-3 mb-1">Source Name</dt>
-                <dd className="text-sm text-text-0">
+                <dd className="text-sm text-text-0 break-words">
                   {scan.input_name || "N/A"}
                 </dd>
               </div>
               {scan.source_revision && (
                 <div>
                   <dt className="text-sm text-text-3 mb-1">Revision</dt>
-                  <dd className="text-sm font-mono text-text-0">
+                  <dd className="text-sm font-mono text-text-0 break-all">
                     {scan.source_revision}
                   </dd>
                 </div>
@@ -411,7 +411,7 @@ export function ScanStatusPage() {
                   <h3 className="font-semibold text-text-0 mb-1">
                     Scan Failed
                   </h3>
-                  <p className="text-sm text-text-2">{scan.error_message}</p>
+                  <p className="text-sm text-text-2 break-words">{scan.error_message}</p>
                 </div>
               </div>
             </CardBody>

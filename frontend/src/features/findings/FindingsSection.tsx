@@ -102,7 +102,7 @@ function FindingGroupCard({ group }: { group: FindingGroup }) {
     <Card>
       <CardBody>
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 mb-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between mb-3">
           <div className="flex-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 mb-1">
               {isGrouped && (
@@ -127,7 +127,7 @@ function FindingGroupCard({ group }: { group: FindingGroup }) {
           </div>
 
           {f.risk && (f.risk.risk_level || f.risk.level || f.risk.risk_kind) && (
-            <div className="flex flex-wrap items-center justify-end gap-2 flex-shrink-0">
+            <div className="flex flex-wrap items-start gap-2 sm:justify-end sm:flex-shrink-0">
               {(f.risk.risk_level || f.risk.level) && (
                 <Badge
                   variant={
@@ -159,7 +159,7 @@ function FindingGroupCard({ group }: { group: FindingGroup }) {
         )}
 
         {f.location && (
-          <div className="text-xs font-mono text-text-1 bg-dark-primary p-2 rounded mb-2 border border-dark-tertiary">
+          <div className="text-xs font-mono text-text-1 bg-dark-primary p-2 rounded mb-2 border border-dark-tertiary break-all">
             {f.location}
           </div>
         )}
@@ -202,7 +202,7 @@ function FindingGroupCard({ group }: { group: FindingGroup }) {
                   <div key={i} className="text-xs text-text-3">
                     {typeof ev === 'string' ? ev : (
                       <>
-                        <div className="font-mono">
+                        <div className="font-mono break-all">
                           {ev.file_path || 'Unknown file'}
                           {ev.line_start ? `:${ev.line_start}` : ''}
                           {ev.metadata?.source_context ? ` · ${ev.metadata.source_context}` : ''}
@@ -352,9 +352,9 @@ export function FindingsSection({
       {/* Filters */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex items-start justify-between">
             <h3 className="text-lg font-semibold text-text-0">Filters</h3>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               {hasFilters && (
                 <Button variant="ghost" size="sm" onClick={clearFilters}>Clear All</Button>
               )}
@@ -429,11 +429,11 @@ export function FindingsSection({
       {totalPages > 1 && (
         <Card>
           <CardBody>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-sm text-text-2">
                 Showing {findings.offset + 1}–{Math.min(findings.offset + findings.limit, findings.count)} of {findings.count}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline" size="sm"
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}

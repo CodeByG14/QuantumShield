@@ -262,7 +262,7 @@ function TaskRow({ task, index }: { task: MigrationTaskView; index: number }) {
       {/* Header row */}
       <div className="flex items-start justify-between gap-3 mb-2">
         <div className="min-w-0">
-          <span className="text-xs font-mono text-text-3 select-all">
+          <span className="text-xs font-mono text-text-3 select-all break-all">
             {task.task_id || `Task ${index + 1}`}
           </span>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-text-3">
@@ -279,7 +279,7 @@ function TaskRow({ task, index }: { task: MigrationTaskView; index: number }) {
             )}
           </div>
         </div>
-        <div className="flex flex-shrink-0 flex-wrap justify-end gap-1.5">
+        <div className="flex flex-wrap flex-shrink-0 justify-end gap-1.5">
           {task.wave && <Badge variant="info">{task.wave}</Badge>}
           {task.action_type && (
             <Badge variant={actionVariant(task.action_type)}>
@@ -332,7 +332,7 @@ function TaskRow({ task, index }: { task: MigrationTaskView; index: number }) {
       {sourceLocations.length > 0 && (
         <div className="mt-2 text-xs font-mono text-text-3 leading-relaxed">
           {sourceLocations.length === 1 ? (
-            <span>{sourceLocations[0]}</span>
+            <span className="break-all">{sourceLocations[0]}</span>
           ) : (
             <ul className="list-none space-y-0.5">
               {sourceLocations.map((loc) => (
@@ -392,7 +392,7 @@ function CollapsedGroupRow({
           )}
         </div>
       </div>
-      <div className="flex flex-shrink-0 items-center gap-2">
+      <div className="flex flex-shrink-0 flex-wrap items-center gap-2">
         <Badge variant="default">{formatLabel(rep.action_type ?? 'no-action-needed')}</Badge>
         <button
           onClick={onExpand}

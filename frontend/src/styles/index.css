@@ -68,6 +68,13 @@ body {
   min-height: 100vh;
 }
 
+/* Let long backend strings (file paths, revisions, IDs, error text) wrap
+   instead of overflowing their containers. "anywhere" also lets grid/flex
+   items shrink below their longest word on narrow screens. */
+h1, h2, h3, h4, h5, p, dt, dd, li, span, a, button, label {
+  overflow-wrap: anywhere;
+}
+
 /* Focus styles for accessibility - Use accent color */
 button:focus-visible,
 a:focus-visible,

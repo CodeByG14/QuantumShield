@@ -99,7 +99,7 @@ export function AssessmentResultsPage() {
               <h2 className="text-lg font-semibold text-text-0">Risk &amp; Compliance Context</h2>
             </CardHeader>
             <CardBody>
-              <dl className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <dl className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
                   <dt className="text-sm text-text-3 mb-1">Confidentiality Lifetime</dt>
                   <dd className="text-base font-semibold text-text-0">

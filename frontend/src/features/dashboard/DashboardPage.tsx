@@ -166,7 +166,7 @@ export function DashboardPage() {
                     className="px-6 py-4 hover:bg-dark-tertiary cursor-pointer transition-colors"
                     onClick={() => navigate(`/projects/${project.project_id}`)}
                   >
-                    <h3 className="font-medium text-text-0">{project.project_name}</h3>
+                    <h3 className="font-medium text-text-0 break-words">{project.project_name}</h3>
                     <p className="text-sm text-text-3 mt-1">
                       {project.description || 'No description'}
                     </p>
@@ -203,8 +203,8 @@ export function DashboardPage() {
                     className="px-6 py-4 hover:bg-dark-tertiary cursor-pointer transition-colors"
                     onClick={() => navigate(`/scans/${scan.scan_run_id}`)}
                   >
-                    <div className="flex items-start justify-between mb-2">
-                      <div className="flex-1">
+                    <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+                      <div className="flex-1 min-w-0">
                         <h3 className="font-medium text-text-0 truncate">
                           {scan.input_name || 'Unnamed scan'}
                         </h3>
@@ -215,7 +215,7 @@ export function DashboardPage() {
                       <StatusBadge status={scan.status} />
                     </div>
                     {scan.error_message && (
-                      <p className="text-sm text-brand-primary mt-2">{scan.error_message}</p>
+                      <p className="text-sm text-brand-primary mt-2 break-words">{scan.error_message}</p>
                     )}
                   </div>
                 ))}
