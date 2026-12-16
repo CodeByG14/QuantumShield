@@ -21,6 +21,7 @@ export interface UserOut {
 export interface AuthResponse {
   user: UserOut
   session_id: string
+  session_token: string
 }
 
 export interface MeResponse {

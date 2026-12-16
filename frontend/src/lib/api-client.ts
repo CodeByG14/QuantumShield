@@ -25,6 +25,20 @@ import { APIError, NetworkError, parseErrorResponse } from '@/lib/api-errors'
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '/api'
 
+const TOKEN_KEY = 'qs_session_token'
+
+export function saveSessionToken(token: string) {
+  localStorage.setItem(TOKEN_KEY, token)
+}
+
+export function clearSessionToken() {
+  localStorage.removeItem(TOKEN_KEY)
+}
+
+function getSessionToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
 /**
  * Base fetch wrapper with error handling and session credentials
  */
@@ -33,13 +47,15 @@ async function apiFetch<T>(
   options: RequestInit = {}
 ): Promise<T> {
   const url = `${API_BASE_URL}${endpoint}`
+  const token = getSessionToken()
 
   try {
     const response = await fetch(url, {
       ...options,
-      credentials: 'include', // Required for session cookie
+      credentials: 'include',
       headers: {
         ...options.headers,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
     })
 

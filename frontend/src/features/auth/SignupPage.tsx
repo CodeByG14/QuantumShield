@@ -32,7 +32,7 @@ export function SignupPage() {
     setLoading(true)
     try {
       const res = await api.register({ email, password, display_name: displayName || undefined })
-      setUser(res.user)
+      setUser(res.user, res.session_token)
       navigate('/', { replace: true })
     } catch (err: any) {
       setError(err?.message ?? 'Registration failed.')
@@ -48,7 +48,7 @@ export function SignupPage() {
       setError(null)
       try {
         const res = await api.googleAuth(tokenResponse.access_token)
-        setUser(res.user)
+        setUser(res.user, res.session_token)
         navigate('/', { replace: true })
       } catch (err: any) {
         setError(err?.message ?? 'Google sign-in failed.')

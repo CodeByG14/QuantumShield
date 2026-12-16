@@ -22,7 +22,7 @@ export function LoginPage() {
     setLoading(true)
     try {
       const res = await api.login({ email, password })
-      setUser(res.user)
+      setUser(res.user, res.session_token)
       navigate('/', { replace: true })
     } catch (err: any) {
       setError(err?.message ?? 'Login failed. Check your credentials.')
@@ -38,7 +38,7 @@ export function LoginPage() {
       setError(null)
       try {
         const res = await api.googleAuth(tokenResponse.access_token)
-        setUser(res.user)
+        setUser(res.user, res.session_token)
         navigate('/', { replace: true })
       } catch (err: any) {
         setError(err?.message ?? 'Google sign-in failed.')

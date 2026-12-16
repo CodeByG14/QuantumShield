@@ -39,7 +39,11 @@ const navItems: NavItem[] = [
   },
 ]
 
-export function Sidebar() {
+interface SidebarProps {
+  onMobileClose?: () => void
+}
+
+export function Sidebar({ onMobileClose }: SidebarProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const { user, logout } = useAuth()
@@ -114,6 +118,7 @@ export function Sidebar() {
                     to={item.path}
                     title={collapsed ? item.label : undefined}
                     aria-current={isActive ? 'page' : undefined}
+                    onClick={onMobileClose}
                     className={`
                       flex items-center rounded-md py-2 text-sm font-medium
                       transition-colors duration-150

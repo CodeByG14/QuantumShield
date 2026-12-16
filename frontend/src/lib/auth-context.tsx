@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api } from '@/lib/api-client'
+import { saveSessionToken, clearSessionToken } from '@/lib/api-client'
 import type { UserOut } from '@/types/api'
 
 interface AuthState {
@@ -8,7 +9,7 @@ interface AuthState {
 }
 
 interface AuthContextValue extends AuthState {
-  setUser: (user: UserOut | null) => void
+  setUser: (user: UserOut | null, token?: string) => void
   logout: () => Promise<void>
   refresh: () => Promise<void>
 }
@@ -23,6 +24,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const data = await api.getMe()
       setState({ user: data.user, loading: false })
     } catch {
+      clearSessionToken()
       setState({ user: null, loading: false })
     }
   }, [])
@@ -31,7 +33,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void refresh()
   }, [refresh])
 
-  const setUser = useCallback((user: UserOut | null) => {
+  const setUser = useCallback((user: UserOut | null, token?: string) => {
+    if (token) saveSessionToken(token)
+    if (!user) clearSessionToken()
     setState({ user, loading: false })
   }, [])
 
@@ -41,6 +45,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // best effort
     }
+    clearSessionToken()
     setState({ user: null, loading: false })
   }, [])
 
