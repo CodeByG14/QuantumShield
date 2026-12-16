@@ -116,11 +116,18 @@ def create_app(*, pool_factory=None) -> FastAPI:
         CORSMiddleware,
         allow_origins=cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization"],
     )
 
     app.include_router(auth_router)
+
+    from fastapi import Response as FastAPIResponse
+    from fastapi.routing import APIRoute
+
+    @app.options("/{rest_of_path:path}", include_in_schema=False)
+    def preflight_handler(rest_of_path: str) -> FastAPIResponse:
+        return FastAPIResponse(status_code=200)
 
     @app.get("/health", tags=["system"])
     def health(pool: Any = Depends(get_pool)) -> dict[str, str]:
