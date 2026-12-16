@@ -86,7 +86,11 @@ def _verify_password(plain: str, hashed: str) -> bool:
 
 
 def _create_session(pool: Any, response: Response, user_id: str) -> dict[str, Any]:
-    """Create a new session row linked to user_id, set cookie, and return raw token."""
+    """Create a new session row linked to user_id, set cookie, and return raw token.
+    
+    Also re-parents any projects from previous sessions of this user to the new
+    session, so the user sees all their data regardless of which session created it.
+    """
     raw_token = secrets.token_urlsafe(32)
     hashed = token_hash(raw_token)
     with pool.connection() as conn:
@@ -96,6 +100,20 @@ def _create_session(pool: Any, response: Response, user_id: str) -> dict[str, An
                RETURNING session_id, display_name, user_id, created_at, last_seen_at, expires_at""",
             (hashed, user_id, SESSION_MAX_AGE_SECONDS),
         ).fetchone()
+        new_session_id = row["session_id"]
+
+        # Re-parent all projects from previous sessions of this user to the new session.
+        # This ensures the user sees all their data after logging in again.
+        conn.execute(
+            """UPDATE projects
+               SET session_id = %s, updated_at = now()
+               WHERE session_id IN (
+                   SELECT session_id FROM local_sessions
+                   WHERE user_id = %s AND session_id != %s
+               )""",
+            (new_session_id, user_id, new_session_id),
+        )
+
     response.set_cookie(
         key=COOKIE_NAME,
         value=raw_token,
