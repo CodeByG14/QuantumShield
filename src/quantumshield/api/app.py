@@ -129,6 +129,15 @@ def create_app(*, pool_factory=None) -> FastAPI:
     def preflight_handler(rest_of_path: str) -> FastAPIResponse:
         return FastAPIResponse(status_code=200)
 
+    def _owner(session: dict[str, Any]) -> tuple[str, Any]:
+        """Return (column_name, value) for ownership queries.
+        Authenticated sessions use user_id; anonymous use session_id.
+        """
+        uid = session.get("user_id")
+        if uid is not None:
+            return "user_id", uid
+        return "session_id", session["session_id"]
+
     @app.get("/health", tags=["system"])
     def health(pool: Any = Depends(get_pool)) -> dict[str, str]:
         try:
@@ -143,7 +152,7 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
-        return load_dashboard_summary(pool, session["session_id"])
+        return load_dashboard_summary(pool, session)
 
     @app.get("/session", response_model=SessionOut, tags=["session"])
     def get_session(session: dict[str, Any] = Depends(get_local_session)) -> dict[str, Any]:
@@ -171,12 +180,13 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> list[dict[str, Any]]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             rows = conn.execute(
-                """SELECT project_id, project_name, description, created_at, updated_at, archived
-                   FROM projects WHERE session_id = %s AND archived = FALSE
+                f"""SELECT project_id, project_name, description, created_at, updated_at, archived
+                   FROM projects WHERE {col} = %s AND archived = FALSE
                    ORDER BY updated_at DESC, created_at DESC""",
-                (session["session_id"],),
+                (val,),
             ).fetchall()
         return rows
 
@@ -186,12 +196,13 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             row = conn.execute(
-                """INSERT INTO projects (session_id, project_name, description)
+                f"""INSERT INTO projects ({col}, project_name, description)
                    VALUES (%s, %s, %s)
                    RETURNING project_id, project_name, description, created_at, updated_at, archived""",
-                (session["session_id"], body.project_name, body.description),
+                (val, body.project_name, body.description),
             ).fetchone()
         return row
 
@@ -201,11 +212,12 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             row = conn.execute(
-                """SELECT project_id, project_name, description, created_at, updated_at, archived
-                   FROM projects WHERE project_id = %s AND session_id = %s AND archived = FALSE""",
-                (project_id, session["session_id"]),
+                f"""SELECT project_id, project_name, description, created_at, updated_at, archived
+                   FROM projects WHERE project_id = %s AND {col} = %s AND archived = FALSE""",
+                (project_id, val),
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Project was not found in this local session.")
@@ -221,12 +233,13 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> None:
+        col, val = _owner(session)
         with pool.connection() as conn:
             project = conn.execute(
-                """SELECT project_id FROM projects
-                   WHERE project_id = %s AND session_id = %s AND archived = FALSE
+                f"""SELECT project_id FROM projects
+                   WHERE project_id = %s AND {col} = %s AND archived = FALSE
                    FOR UPDATE""",
-                (project_id, session["session_id"]),
+                (project_id, val),
             ).fetchone()
             if project is None:
                 raise HTTPException(status_code=404, detail="Project was not found in this local session.")
@@ -245,8 +258,8 @@ def create_app(*, pool_factory=None) -> FastAPI:
                 )
 
             conn.execute(
-                "DELETE FROM projects WHERE project_id = %s AND session_id = %s",
-                (project_id, session["session_id"]),
+                f"DELETE FROM projects WHERE project_id = %s AND {col} = %s",
+                (project_id, val),
             )
 
     @app.post("/scan", response_model=ScanAccepted, status_code=status.HTTP_202_ACCEPTED, tags=["scans"])
@@ -342,21 +355,23 @@ def create_app(*, pool_factory=None) -> FastAPI:
 
             with pool.connection() as conn:
                 if project_id is not None:
+                    col, val = _owner(session)
                     project = conn.execute(
-                        """SELECT project_id, project_name FROM projects
-                           WHERE project_id = %s AND session_id = %s AND archived = FALSE""",
-                        (project_id, session["session_id"]),
+                        f"""SELECT project_id, project_name FROM projects
+                           WHERE project_id = %s AND {col} = %s AND archived = FALSE""",
+                        (project_id, val),
                     ).fetchone()
                     if project is None:
                         raise HTTPException(status_code=404, detail="Project was not found in this local session.")
                     chosen_project_id = project["project_id"]
                     chosen_project_name = project["project_name"]
                 else:
+                    col, val = _owner(session)
                     project = conn.execute(
-                        """INSERT INTO projects (session_id, project_name, description)
+                        f"""INSERT INTO projects ({col}, project_name, description)
                            VALUES (%s, %s, %s)
                            RETURNING project_id, project_name""",
-                        (session["session_id"], requested_name, description),
+                        (val, requested_name, description),
                     ).fetchone()
                     chosen_project_id = project["project_id"]
                     chosen_project_name = project["project_name"]
@@ -414,10 +429,11 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             project = conn.execute(
-                "SELECT project_id FROM projects WHERE project_id = %s AND session_id = %s AND archived = FALSE",
-                (project_id, session["session_id"]),
+                f"SELECT project_id FROM projects WHERE project_id = %s AND {col} = %s AND archived = FALSE",
+                (project_id, val),
             ).fetchone()
             if project is None:
                 raise HTTPException(status_code=404, detail="Project was not found in this local session.")
@@ -438,15 +454,16 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             row = conn.execute(
-                """SELECT sr.scan_run_id, sr.project_id, sr.input_kind, sr.input_name,
+                f"""SELECT sr.scan_run_id, sr.project_id, sr.input_kind, sr.input_name,
                           sr.source_revision, sr.status, sr.started_at, sr.completed_at, sr.error_message,
                           a.assessment_id, a.summary_json AS assessment_summary
                    FROM scan_runs sr JOIN projects p ON p.project_id = sr.project_id
                    LEFT JOIN assessments a ON a.scan_run_id = sr.scan_run_id
-                   WHERE sr.scan_run_id = %s AND p.session_id = %s AND p.archived = FALSE""",
-                (scan_run_id, session["session_id"]),
+                   WHERE sr.scan_run_id = %s AND p.{col} = %s AND p.archived = FALSE""",
+                (scan_run_id, val),
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Scan was not found in this local session.")
@@ -458,13 +475,14 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             row = conn.execute(
-                """SELECT a.assessment_json FROM assessments a
+                f"""SELECT a.assessment_json FROM assessments a
                    JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
                    JOIN projects p ON p.project_id = sr.project_id
-                   WHERE sr.scan_run_id = %s AND p.session_id = %s AND p.archived = FALSE""",
-                (scan_run_id, session["session_id"]),
+                   WHERE sr.scan_run_id = %s AND p.{col} = %s AND p.archived = FALSE""",
+                (scan_run_id, val),
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Assessment was not found for this scan in the current session.")
@@ -476,7 +494,7 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
-        row = load_assessment_for_session(pool, assessment_id, session["session_id"])
+        row = load_assessment_for_session(pool, assessment_id, session)
         if row is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
         return row["assessment_json"]
@@ -493,7 +511,7 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
-        if load_assessment_for_session(pool, assessment_id, session["session_id"]) is None:
+        if load_assessment_for_session(pool, assessment_id, session) is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
         clauses = ["assessment_id = %s"]
         params: list[Any] = [assessment_id]
@@ -526,7 +544,7 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, list[str]]:
-        if load_assessment_for_session(pool, assessment_id, session["session_id"]) is None:
+        if load_assessment_for_session(pool, assessment_id, session) is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
         with pool.connection() as conn:
             row = conn.execute(
@@ -560,7 +578,7 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
-        if load_assessment_for_session(pool, assessment_id, session["session_id"]) is None:
+        if load_assessment_for_session(pool, assessment_id, session) is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
         with pool.connection() as conn:
             plan = conn.execute(
@@ -601,7 +619,7 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
-        row = load_assessment_for_session(pool, body.assessment_id, session["session_id"])
+        row = load_assessment_for_session(pool, body.assessment_id, session)
         if row is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
         with pool.connection() as conn:
@@ -656,14 +674,15 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             row = conn.execute(
-                """SELECT mp.migration_plan_id, mp.assessment_id, mp.plan_json, mp.summary_json, mp.generated_at
+                f"""SELECT mp.migration_plan_id, mp.assessment_id, mp.plan_json, mp.summary_json, mp.generated_at
                    FROM migration_plans mp JOIN assessments a ON a.assessment_id = mp.assessment_id
                    JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
                    JOIN projects p ON p.project_id = sr.project_id
-                   WHERE mp.migration_plan_id = %s AND p.session_id = %s AND p.archived = FALSE""",
-                (plan_id, session["session_id"]),
+                   WHERE mp.migration_plan_id = %s AND p.{col} = %s AND p.archived = FALSE""",
+                (plan_id, val),
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Migration plan was not found in this local session.")
@@ -675,37 +694,39 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
-        row = load_assessment_for_session(pool, body.assessment_id, session["session_id"])
+        row = load_assessment_for_session(pool, body.assessment_id, session)
         if row is None:
             raise HTTPException(status_code=404, detail="Assessment was not found in this local session.")
         plan_id = body.migration_plan_id
         plan_json = None
         if plan_id:
+            col, val = _owner(session)
             with pool.connection() as conn:
                 plan_row = conn.execute(
-                    """SELECT mp.migration_plan_id, mp.plan_json FROM migration_plans mp
+                    f"""SELECT mp.migration_plan_id, mp.plan_json FROM migration_plans mp
                        JOIN assessments a ON a.assessment_id = mp.assessment_id
                        JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
                        JOIN projects p ON p.project_id = sr.project_id
                        WHERE mp.migration_plan_id = %s AND mp.assessment_id = %s
-                         AND p.session_id = %s AND p.archived = FALSE""",
-                    (plan_id, body.assessment_id, session["session_id"]),
+                         AND p.{col} = %s AND p.archived = FALSE""",
+                    (plan_id, body.assessment_id, val),
                 ).fetchone()
             if plan_row is None:
                 raise HTTPException(status_code=422, detail="Migration plan must belong to the selected assessment and local session.")
             plan_id = plan_row["migration_plan_id"]
             plan_json = plan_row["plan_json"]
         else:
+            col, val = _owner(session)
             with pool.connection() as conn:
                 plan_row = conn.execute(
-                    """SELECT mp.migration_plan_id, mp.plan_json FROM migration_plans mp
+                    f"""SELECT mp.migration_plan_id, mp.plan_json FROM migration_plans mp
                        JOIN assessments a ON a.assessment_id = mp.assessment_id
                        JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
                        JOIN projects p ON p.project_id = sr.project_id
-                       WHERE mp.assessment_id = %s AND p.session_id = %s
+                       WHERE mp.assessment_id = %s AND p.{col} = %s
                          AND p.archived = FALSE
                        ORDER BY mp.generated_at DESC LIMIT 1""",
-                    (body.assessment_id, session["session_id"]),
+                    (body.assessment_id, val),
                 ).fetchone()
             if plan_row is not None:
                 plan_id = plan_row["migration_plan_id"]
@@ -761,15 +782,16 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             row = conn.execute(
-                """SELECT cr.report_id, cr.assessment_id, cr.migration_plan_id, cr.as_of,
+                f"""SELECT cr.report_id, cr.assessment_id, cr.migration_plan_id, cr.as_of,
                           cr.report_json, cr.summary_json, cr.generated_at
                    FROM compliance_reports cr JOIN assessments a ON a.assessment_id = cr.assessment_id
                    JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
                    JOIN projects p ON p.project_id = sr.project_id
-                   WHERE cr.report_id = %s AND p.session_id = %s AND p.archived = FALSE""",
-                (report_id, session["session_id"]),
+                   WHERE cr.report_id = %s AND p.{col} = %s AND p.archived = FALSE""",
+                (report_id, val),
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Compliance report was not found in this local session.")
@@ -783,8 +805,8 @@ def create_app(*, pool_factory=None) -> FastAPI:
     ) -> dict[str, Any]:
         if body.baseline_assessment_id == body.current_assessment_id:
             raise HTTPException(status_code=422, detail="Baseline and current assessment IDs must be different.")
-        baseline_row = load_assessment_for_session(pool, body.baseline_assessment_id, session["session_id"])
-        current_row = load_assessment_for_session(pool, body.current_assessment_id, session["session_id"])
+        baseline_row = load_assessment_for_session(pool, body.baseline_assessment_id, session)
+        current_row = load_assessment_for_session(pool, body.current_assessment_id, session)
         if baseline_row is None or current_row is None:
             raise HTTPException(status_code=404, detail="Both assessments must belong to this local session.")
         if baseline_row["project_id"] != current_row["project_id"]:
@@ -821,9 +843,10 @@ def create_app(*, pool_factory=None) -> FastAPI:
         pool: Any = Depends(get_pool),
         session: dict[str, Any] = Depends(get_local_session),
     ) -> dict[str, Any]:
+        col, val = _owner(session)
         with pool.connection() as conn:
             row = conn.execute(
-                """SELECT d.diff_id, d.baseline_assessment_id, d.current_assessment_id,
+                f"""SELECT d.diff_id, d.baseline_assessment_id, d.current_assessment_id,
                           d.diff_json, d.summary_json, d.generated_at
                    FROM scan_diffs d
                    JOIN assessments ba ON ba.assessment_id = d.baseline_assessment_id
@@ -832,9 +855,9 @@ def create_app(*, pool_factory=None) -> FastAPI:
                    JOIN assessments ca ON ca.assessment_id = d.current_assessment_id
                    JOIN scan_runs csr ON csr.scan_run_id = ca.scan_run_id
                    JOIN projects cp ON cp.project_id = csr.project_id
-                   WHERE d.diff_id = %s AND bp.session_id = %s AND cp.session_id = %s
+                   WHERE d.diff_id = %s AND bp.{col} = %s AND cp.{col} = %s
                      AND bp.archived = FALSE AND cp.archived = FALSE""",
-                (diff_id, session["session_id"], session["session_id"]),
+                (diff_id, val, val),
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Comparison was not found in this local session.")

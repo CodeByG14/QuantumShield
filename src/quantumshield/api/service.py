@@ -71,23 +71,26 @@ def assessment_summary(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def load_dashboard_summary(pool: Any, session_id: UUID) -> dict[str, Any]:
+def load_dashboard_summary(pool: Any, session: dict[str, Any]) -> dict[str, Any]:
+    uid = session.get("user_id")
+    col = "user_id" if uid is not None else "session_id"
+    val = uid if uid is not None else session["session_id"]
     with pool.connection() as conn:
         project_count = conn.execute(
-            """SELECT count(*) AS count FROM projects
-               WHERE session_id = %s AND archived = FALSE""",
-            (session_id,),
+            f"""SELECT count(*) AS count FROM projects
+               WHERE {col} = %s AND archived = FALSE""",
+            (val,),
         ).fetchone()["count"]
         status_rows = conn.execute(
-            """SELECT sr.status, count(*) AS count
+            f"""SELECT sr.status, count(*) AS count
                FROM scan_runs sr
                JOIN projects p ON p.project_id = sr.project_id
-               WHERE p.session_id = %s AND p.archived = FALSE
+               WHERE p.{col} = %s AND p.archived = FALSE
                GROUP BY sr.status""",
-            (session_id,),
+            (val,),
         ).fetchall()
         latest_assessments = conn.execute(
-            """SELECT latest.summary_json
+            f"""SELECT latest.summary_json
                FROM (
                    SELECT a.summary_json,
                           row_number() OVER (
@@ -97,11 +100,11 @@ def load_dashboard_summary(pool: Any, session_id: UUID) -> dict[str, Any]:
                    FROM projects p
                    JOIN scan_runs sr ON sr.project_id = p.project_id
                    JOIN assessments a ON a.scan_run_id = sr.scan_run_id
-                   WHERE p.session_id = %s AND p.archived = FALSE
+                   WHERE p.{col} = %s AND p.archived = FALSE
                      AND sr.status = 'completed'
                ) AS latest
                WHERE latest.assessment_rank = 1""",
-            (session_id,),
+            (val,),
         ).fetchall()
 
     scans_by_status = {
@@ -339,22 +342,25 @@ def run_scan_job(
             shutil.rmtree(workspace, ignore_errors=True)
 
 
-def load_assessment_for_session(pool: Any, assessment_id: str, session_id: UUID) -> dict[str, Any] | None:
+def load_assessment_for_session(pool: Any, assessment_id: str, session: dict[str, Any]) -> dict[str, Any] | None:
+    uid = session.get("user_id")
+    col = "user_id" if uid is not None else "session_id"
+    val = uid if uid is not None else session["session_id"]
     with pool.connection() as conn:
         return conn.execute(
-            """SELECT a.assessment_id, a.scan_run_id, a.policy_version,
+            f"""SELECT a.assessment_id, a.scan_run_id, a.policy_version,
                       a.assessment_schema_version, a.assessment_json, a.summary_json, a.created_at,
                       sr.project_id
                FROM assessments a
                JOIN scan_runs sr ON sr.scan_run_id = a.scan_run_id
                JOIN projects p ON p.project_id = sr.project_id
-               WHERE a.assessment_id = %s AND p.session_id = %s AND p.archived = FALSE""",
-            (assessment_id, session_id),
+               WHERE a.assessment_id = %s AND p.{col} = %s AND p.archived = FALSE""",
+            (assessment_id, val),
         ).fetchone()
 
 
-def load_owned_assessment_model(pool: Any, assessment_id: str, session_id: UUID) -> AssessmentResult | None:
-    row = load_assessment_for_session(pool, assessment_id, session_id)
+def load_owned_assessment_model(pool: Any, assessment_id: str, session: dict[str, Any]) -> AssessmentResult | None:
+    row = load_assessment_for_session(pool, assessment_id, session)
     if row is None:
         return None
     return AssessmentResult.model_validate(row["assessment_json"])
