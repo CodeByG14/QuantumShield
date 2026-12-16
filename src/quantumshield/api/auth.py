@@ -86,7 +86,7 @@ def _verify_password(plain: str, hashed: str) -> bool:
 
 
 def _create_session(pool: Any, response: Response, user_id: str) -> dict[str, Any]:
-    """Create a new session row linked to user_id and set the session cookie."""
+    """Create a new session row linked to user_id, set cookie, and return raw token."""
     raw_token = secrets.token_urlsafe(32)
     hashed = token_hash(raw_token)
     with pool.connection() as conn:
@@ -102,10 +102,12 @@ def _create_session(pool: Any, response: Response, user_id: str) -> dict[str, An
         max_age=SESSION_MAX_AGE_SECONDS,
         httponly=True,
         secure=os.getenv("QUANTUMSHIELD_COOKIE_SECURE", "false").casefold() == "true",
-        samesite="strict",
+        samesite="lax",
         path="/",
     )
-    return dict(row)
+    result = dict(row)
+    result["raw_token"] = raw_token
+    return result
 
 
 def _user_out(user: dict[str, Any]) -> dict[str, Any]:
@@ -138,7 +140,7 @@ def register(body: RegisterRequest, response: Response, pool: Any = Depends(get_
         ).fetchone()
 
     session = _create_session(pool, response, str(user["user_id"]))
-    return {"user": _user_out(user), "session_id": str(session["session_id"])}
+    return {"user": _user_out(user), "session_id": str(session["session_id"]), "session_token": session["raw_token"]}
 
 
 @router.post("/login")
@@ -155,12 +157,22 @@ def login(body: LoginRequest, response: Response, pool: Any = Depends(get_pool))
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     session = _create_session(pool, response, str(user["user_id"]))
-    return {"user": _user_out(user), "session_id": str(session["session_id"])}
+    return {"user": _user_out(user), "session_id": str(session["session_id"]), "session_token": session["raw_token"]}
+
+
+def _resolve_token(request: Request) -> str | None:
+    """Extract session token from Authorization header or cookie, header takes priority."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    return request.cookies.get(COOKIE_NAME) or None
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(request: Request, response: Response, pool: Any = Depends(get_pool)) -> None:
-    raw_token = request.cookies.get(COOKIE_NAME)
+    raw_token = _resolve_token(request)
     if raw_token:
         hashed = token_hash(raw_token)
         with pool.connection() as conn:
@@ -170,8 +182,8 @@ def logout(request: Request, response: Response, pool: Any = Depends(get_pool)) 
 
 @router.get("/me")
 def get_me(request: Request, pool: Any = Depends(get_pool)) -> dict[str, Any]:
-    """Return current user if authenticated, 401 otherwise."""
-    raw_token = request.cookies.get(COOKIE_NAME)
+    """Return current user if authenticated via Bearer token or cookie."""
+    raw_token = _resolve_token(request)
     if not raw_token:
         raise HTTPException(status_code=401, detail="Not authenticated.")
     hashed = token_hash(raw_token)
@@ -253,4 +265,4 @@ def google_auth(body: GoogleTokenRequest, response: Response, pool: Any = Depend
                 ).fetchone()
 
     session = _create_session(pool, response, str(user["user_id"]))
-    return {"user": _user_out(user), "session_id": str(session["session_id"])}
+    return {"user": _user_out(user), "session_id": str(session["session_id"]), "session_token": session["raw_token"]}
